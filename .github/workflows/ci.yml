@@ -43,7 +43,9 @@ jobs:
         run: git config core.fileMode false
 
       - name: Run the lint test suite
-        run: python scripts/test_lint.py
+        run: |
+          python scripts/test_lint.py
+          python scripts/test_sign_shortcut.py
 
       - name: Build every shipped example
         run: |

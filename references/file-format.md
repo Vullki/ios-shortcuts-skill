@@ -17,7 +17,8 @@ A property list (plist). Three flavours matter:
 **Signed vs unsigned is the single most important deployment fact.**
 
 - Since iOS 15, iOS **only imports signed** `.shortcut` files.
-- **Only macOS can sign.** There is no way to sign on iOS or Windows.
+- The native `shortcuts sign` command requires macOS. On Windows and Linux,
+  `scripts/sign_shortcut.py` can use the hosted Shortcuty signer after consent.
 - A signed file is an encrypted archive, so a signed `.shortcut` cannot be
   linted or diffed directly. To inspect one, open it in Shortcuts.app on a Mac
   and re-export (File → Export) to get a plain plist, or use the iCloud

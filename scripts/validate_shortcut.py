@@ -252,8 +252,8 @@ def validate(plist, target="ios", min_os=26):
     mc = plist.get("WFWorkflowMinimumClientVersion")
     if isinstance(mc, int) and not isinstance(mc, bool) and mc >= 1100:
         f.note("I_SIGNED_IMPORT", "WFWorkflowMinimumClientVersion >= 1100 targets iOS 15+, where importing "
-                                  "a file requires a SIGNED (AEA1) .shortcut — sign on a Mac "
-                                  "(`shortcuts sign --mode anyone`) or share via an iCloud link.")
+                                  "a file requires a SIGNED (AEA1) .shortcut — use scripts/sign_shortcut.py "
+                                  "or share via an iCloud link.")
 
     uuids = {}            # uuid -> action index
     groups = {}           # GroupingIdentifier -> members [(index, ident, mode)]

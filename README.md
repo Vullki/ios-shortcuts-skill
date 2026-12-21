@@ -33,13 +33,13 @@ Most shortcut generators hand you a `.shortcut` file and wish you luck. This ski
 | macOS-only action on iPhone | "Works on my Mac, not my phone" mystery | Target-diff: lint `--target ios` vs `--target macos`, the diff *is* the diagnosis |
 | Bad token offset | Variable renders as literal `￼` or empty | Builder computes UTF-16 offsets for you; linter verifies them |
 | ASCII `/` instead of `÷` | Division silently becomes addition | `E_MATH_OP` + safe auto-fix |
-| No Mac available | Tools promise an importable file anyway | Honest path: build recipe or signing hand-off, stated up front |
+| No Mac available | Tools promise an importable file anyway | User-approved hosted signing; no Mac required on the client |
 | Unclosed If block | Everything after it corrupts | `E_UNCLOSED_GROUP` with the exact group |
 
 ## Highlights
 
 - **Zero dependencies** — Python 3 standard library only. No `pip install`, no Node, no Xcode.
-- **Runs anywhere** — Windows, macOS, Linux. Build and lint on Windows; sign on any Mac.
+- **Runs anywhere** — Windows, macOS, Linux. Build, lint, and sign on Windows, Linux, and macOS.
 - **Coded lint findings** — stable `E_*` / `W_*` / `I_*` codes with `--json` output for agents and CI.
 - **Target- and OS-aware** — `--target ios|macos|both`, `--min-os 26|27` gating for platform- and version-only actions.
 - **Conservative fixer** — repairs only provably safe issues (math operators, unambiguous token offsets, icon colour), never re-binds variables, and *refuses to write* while design errors remain.
@@ -57,13 +57,13 @@ py scripts/validate_shortcut.py "Post Clipboard.shortcut" --target ios --min-os 
 # 3. Read it back before shipping
 py scripts/inspect_shortcut.py "Post Clipboard.shortcut"
 
-# 4. Sign on a Mac (the only Mac-only step), then AirDrop / iCloud-link it
-shortcuts sign --mode anyone --input "Post Clipboard.shortcut" --output "Post Clipboard signed.shortcut"
+# 4. Sign after linting, then deliver the signed file
+python scripts/sign_shortcut.py "Post Clipboard.shortcut" -o "Post Clipboard signed.shortcut"
 ```
 
 > On macOS/Linux, replace `py` with `python3`.
 
-No Mac? Read [No Mac? No problem — honestly](#no-mac-no-problem--honestly) before promising anyone a file.
+See [Signing](#signing) for the hosted upload and privacy details.
 
 ## The flagship trick: target-diff debugging
 
@@ -108,18 +108,22 @@ Full worked example: [docs/demo-walkthrough.md](docs/demo-walkthrough.md) — a 
 
 `{name}` placeholders become real `WFTextTokenString` attachments with correct UTF-16 offsets — including the emoji-counts-as-2 trap — computed by the builder. Schema: [`assets/spec.schema.json`](assets/spec.schema.json). Working specs: [`examples/`](examples/).
 
-## No Mac? No problem — honestly
+## Signing
 
-iOS 15+ imports **only signed** `.shortcut` files, and only macOS can sign (`shortcuts sign`). There is no Windows or iOS workaround, and this skill will not pretend otherwise.
+Use `python scripts/sign_shortcut.py INPUT.shortcut -o OUTPUT.shortcut`.
+The command lints before signing. It uses native signing on macOS and
+the [public Shortcuty Signing API](https://github.com/Shortcuty/Signing-Server-API-Documentation)
+otherwise. macOS can also fall back to Shortcuty if native signing reports an
+Apple Account sign-in error.
 
-Without a Mac you still get real value:
-
-1. **Build + lint + inspect** the full shortcut on Windows/Linux and know it is structurally sound.
-2. **Deliver a numbered build recipe** the user assembles in Shortcuts.app in minutes, *or*
-3. **Hand off the unsigned file + one signing command** for any Mac the user can borrow, *or*
-4. Ship via an **iCloud link** once the shortcut exists on any Apple device.
-
-That honesty is a feature. A signed-file promise that fails at import time is not.
+Hosted signing sends the complete unsigned workflow to Shortcuty. On first use,
+review the file for private data and explicitly accept the upload. The choice
+is saved on the computer. It can be reset by deleting
+`ios-shortcuts-skill/hosted-signing-consent` under the local config directory
+(`%LOCALAPPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` elsewhere).
+On macOS, use `--backend native` to require local signing. Hosted signing
+supports `anyone` only. A successful signature is not a substitute for an
+on-device import and runtime test.
 
 ## Examples
 

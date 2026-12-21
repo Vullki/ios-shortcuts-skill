@@ -14,7 +14,7 @@ description: >-
   "shortcut returns empty".
 disable-model-invocation: false
 license: MIT
-compatibility: Python 3.9+ standard library only; no third-party packages. macOS-only for signing (shortcuts sign) and on-device GUI import.
+compatibility: Python 3.9+ standard library only; no third-party packages. Native signing on macOS or hosted Shortcuty signing; GUI import requires Apple hardware.
 metadata:
   version: "1.0.1"
   author: "By DVRRK (Vullki)"
@@ -49,10 +49,9 @@ with zero dependencies. Only signing and on-device testing need Apple hardware.
 ## Golden rules — these are what actually break imports and runs
 
 - **Signed vs unsigned decides everything.** iOS 15+ imports only SIGNED
-  (AEA1) files; only macOS can sign. An unsigned file imports on a Mac and is
-  refused by iOS. **Do not promise an importable `.shortcut` to a user without
-  a Mac** — deliver a numbered build recipe or an iCloud-link path instead,
-  and say so early.
+  (AEA1) files. Lint the unsigned workflow, then sign natively on macOS
+  or through the hosted backend. If signing fails, deliver an unsigned
+  file or a numbered recipe and say what is missing.
 - **Token strings.** A variable inside text is a `WFTextTokenString`: the
   invisible U+FFFC (`￼`) placeholder in the string plus its exact **UTF-16
   code-unit offset** in `attachmentsByRange` (length always 1; an emoji before
@@ -140,11 +139,9 @@ Linter codes and known false positives: `references/lint-rules.md`.
 
 Deliver, in this order:
 
-1. **The `.shortcut` file** (unsigned is fine if a Mac will sign) — or a
-   numbered build recipe if the user has no Mac.
+1. **The `.shortcut` file** (unsigned only if signing is not requested or cannot complete).
 2. **The lint result** — error count, and any warnings you did not fix.
-3. **The exact sign + delivery commands**, with the macOS-only constraint
-   stated if it applies.
+3. **The exact sign + delivery commands**, with the hosted upload disclosed before first use.
 4. **What to verify on-device** — the specific behaviour to confirm, and the
    permissions/settings to grant first.
 
@@ -153,8 +150,12 @@ that produces it — not a description of the whole file.
 
 ## Failure handling
 
-- **No Mac available** → never claim deployable. Plist + signer script, or a
-  Shortcuts.app build recipe. Say it plainly.
+- **Signing requested** → run `python scripts/sign_shortcut.py INPUT.shortcut -o OUTPUT.shortcut`.
+  It uses native signing first on macOS and Shortcuty elsewhere, or after a
+  macOS Apple Account sign-in error. On first hosted use, tell the user the
+  full shortcut will be sent to Shortcuty. Only pass
+  `--accept-hosted-upload` after they agree. Future hosted signing can reuse
+  that consent. Never claim a signed output or successful import without evidence.
 - **Signed file (`AEA1` magic)** → cannot be parsed or linted. Ask for an
   unsigned export or the iCloud `downloadURL` plist (see `file-format.md`).
 - **Linter errors you cannot fix** → say which and why. A file that fails
@@ -184,7 +185,7 @@ that produces it — not a description of the whole file.
 - **Example 1 — build and ship.** *"Make a shortcut that turns the clipboard
   into a lowercase slug and copies it back."* → Blueprint (Get Clipboard →
   Change Case → Copy to Clipboard → Show Content) → spec → build → lint
-  `--target ios --min-os 26` → `shortcuts sign --mode anyone` on a Mac →
+  `--target ios --min-os 26` → `python scripts/sign_shortcut.py` →
   iCloud link. Tell the user: paste "Hello World", run, clipboard becomes
   "hello-world".
 - **Example 2 — debug "it does nothing".** Ask for the file, lint both
