@@ -1,8 +1,22 @@
-"""Lint and sign an Apple Shortcut. Native on macOS; hosted on other platforms."""
+"""sign_shortcut.py — sign a shortcut so an iPhone or iPad can install it, on any OS.
+
+    python sign_shortcut.py "Say Hello.unsigned.shortcut"
+
+On a Mac that is signed in to iCloud, Apple's own tool signs the file and nothing
+leaves the computer. Everywhere else a free web service signs it (Shortcuty by
+default, or another one with --server). That upload needs the person's approval:
+the first run uploads nothing, shows what would be sent, and prints the code that
+the second run needs.
+
+Exit codes: 0 signed, 1 not signed, 3 waiting for approval.
+"""
+from __future__ import annotations
+
 import argparse
 import hashlib
-import hmac
 from http.client import HTTPException
+import ipaddress
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -11,171 +25,265 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from xml.parsers.expat import ExpatError
 
-from validate_shortcut import validate
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from private_data import find_private_data  # noqa: E402
+from shortcut_lib import ShortcutFileError, installed_name, load_shortcut  # noqa: E402
+from signed_file import MAGIC, SignedFileError, read_signed_plist  # noqa: E402
+from validate_shortcut import validate  # noqa: E402
 
-URL = "https://sign.shortcuty.app/api/v1/sign"
-MAX_INPUT = 25 * 1024 * 1024
-MAX_OUTPUT = 64 * 1024 * 1024
-CONSENT_VERSION = b"shortcuty-hosted-signing-v1\n"
-SIGN_IN = re.compile(
-    r"(?:not signed in|sign in|sign into|sign-in|log in|not logged in|no (?:icloud|apple) account)"
-    r"[^\n]{0,70}(?:icloud|apple)|(?:icloud|apple (?:id|account))[^\n]{0,70}"
-    r"(?:not signed in|sign in|sign-in|required|log in|not logged in)",
-    re.IGNORECASE,
-)
+SERVER = "https://sign.shortcuty.app/api/v1/sign"
+MAX_UPLOAD = 25 * 1024 * 1024
+MAX_DOWNLOAD = 64 * 1024 * 1024
+TIMEOUT = 180
+ATTEMPTS = 3
+
+# What decides how a shortcut behaves. Signing must return all of it unchanged.
+BEHAVIOUR = ("WFWorkflowActions", "WFWorkflowImportQuestions", "WFWorkflowTypes", "WFWorkflowNoInputBehavior",
+             "WFWorkflowInputContentItemClasses", "WFWorkflowOutputContentItemClasses")
+SIGN_IN = re.compile(r"\b(?:sign|signed|log|logged)[ -]?in(?:to)?\b[^\n]*(?:icloud|apple)"
+                     r"|(?:icloud|apple)[^\n]*\b(?:sign|signed|log|logged)[ -]?in\b", re.IGNORECASE)
 
 
 class SignError(Exception):
-    pass
+    """The shortcut was not signed; the message says why."""
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # A redirect must never send the contents to a different recipient.
-        return None
-
-
-def read_limited(path, size):
-    with path.open("rb") as f:
-        data = f.read(size + 1)
-    if len(data) > size:
-        raise SignError("File exceeds the supported size for this signing command.")
-    return data
-
-
-def private_write(path, data, *, overwrite=False):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temporary = tempfile.mkstemp(prefix=".shortcut-sign-", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        if overwrite:
-            os.replace(temporary, path)
-        else:
-            # Atomic publish, without following symlinks or overwriting an existing file.
-            os.link(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def consent_file():
-    base = (os.environ.get("LOCALAPPDATA") if os.name == "nt"
-            else os.environ.get("XDG_CONFIG_HOME"))
-    return (Path(base) if base else Path.home() / ".config") / "ios-shortcuts-skill" / "hosted-signing-consent"
-
-
-def ensure_consent(accept=False):
-    path = consent_file()
-    if path.is_file() and path.stat().st_size == len(CONSENT_VERSION) and path.read_bytes() == CONSENT_VERSION:
-        return
-    message = ("Hosted signing uploads the complete unsigned shortcut to Shortcuty. "
-               "Check it for passwords, API keys, and other private content.")
-    print(message, file=sys.stderr)
-    if not accept:
-        if not sys.stdin.isatty():
-            raise SignError("After the user agrees to the upload, rerun with --accept-hosted-upload.")
-        if input("Allow Shortcuty signing now and remember this choice? [y/N] ").strip().lower() not in {"y", "yes"}:
-            raise SignError("Upload declined. Nothing was sent.")
-    private_write(path, CONSENT_VERSION, overwrite=True)
-
-
-def hosted_sign(data):
-    request = Request(URL, data=data, method="POST",
-                      headers={"Content-Type": "application/octet-stream",
-                               "Accept": "application/octet-stream"})
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=180) as res:
-            size = res.headers.get("Content-Length")
-            if (res.status != 200 or res.headers.get_content_type() != "application/octet-stream"
-                    or size and (not size.isdecimal() or int(size) > MAX_OUTPUT)):
-                raise SignError("Shortcuty did not return a supported signing response.")
-            digest = res.headers.get("X-Shortcut-Signed-SHA256", "")
-            if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
-                raise SignError("Shortcuty did not provide a valid signed-file checksum.")
-            out = res.read(MAX_OUTPUT + 1)
-            if (len(out) > MAX_OUTPUT or not out.startswith(b"AEA1")
-                    or size and len(out) != int(size)
-                    or not hmac.compare_digest(hashlib.sha256(out).hexdigest(), digest.lower())):
-                raise SignError("Signed output failed integrity checks. No file written.")
-            return out
-    except HTTPError as exc:
-        code = exc.code
-        exc.close()
-        raise SignError("Shortcuty signing returned HTTP %s. No file written." % code) from None
-    except (URLError, TimeoutError, OSError, HTTPException) as exc:
-        raise SignError("Could not complete the request to Shortcuty. No file written.") from exc
-
-
-def native_sign(data, mode):
-    executable = shutil.which("shortcuts")
-    if not executable:
-        raise SignError("The native shortcuts command is unavailable; use --backend shortcuty if desired.")
-    with tempfile.TemporaryDirectory(prefix="shortcut-sign-") as tmp:
-        source, output = Path(tmp) / "input.shortcut", Path(tmp) / "signed.shortcut"
-        source.write_bytes(data)
-        result = subprocess.run(
-            [executable, "sign", "--mode", mode, "--input", str(source), "--output", str(output)],
-            capture_output=True, text=True, errors="replace", timeout=180,
-        )
-        if result.returncode:
-            if SIGN_IN.search(result.stderr + "\n" + result.stdout):
-                return None
-            raise SignError("Native Shortcuts signing failed. Run the native command directly for diagnostics.")
-        signed = read_limited(output, MAX_OUTPUT)
-        if not signed.startswith(b"AEA1"):
-            raise SignError("Native Shortcuts did not produce a signed file.")
-        return signed
+class MacNotReady(SignError):
+    """This Mac cannot sign yet, but the web service still can."""
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("input", type=Path)
-    p.add_argument("-o", "--output", required=True, type=Path)
-    p.add_argument("--backend", choices=["auto", "native", "shortcuty"], default="auto")
-    p.add_argument("--mode", choices=["anyone", "people-who-know-me"], default="anyone")
-    p.add_argument("--target", choices=["ios", "macos", "both"], default="ios")
-    p.add_argument("--min-os", type=int, default=26)
-    p.add_argument("--accept-hosted-upload", action="store_true",
-                   help="Record the user's explicit acceptance after disclosing the first hosted upload.")
-    args = p.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("source", type=Path, help="the unsigned .shortcut or .plist file")
+    parser.add_argument("-o", "--output", type=Path, help="the signed file; its name becomes the name on the iPhone")
+    parser.add_argument("--accept-upload", metavar="CODE", help="the code from the first run, after the person agreed")
+    parser.add_argument("--backend", choices=["auto", "native", "hosted"], default="auto",
+                        help="native: Apple's tool on a Mac. hosted: the web service. auto: native if possible")
+    parser.add_argument("--server", default=SERVER, help="signing service to use (default: %(default)s)")
+    parser.add_argument("--mode", choices=["anyone", "people-who-know-me"], default="anyone",
+                        help="who can install it; people-who-know-me needs a Mac")
+    parser.add_argument("--target", choices=["ios", "macos", "both"], default="ios", help="platform for the lint")
+    parser.add_argument("--min-os", type=int, default=26, help="oldest OS version for the lint")
+    parser.add_argument("--force", action="store_true", help="replace the output file if it exists")
+    parser.add_argument("--allow-unverified", action="store_true",
+                        help="keep a signed file that cannot be opened here to compare it with the original")
+    args = parser.parse_args(argv)
     try:
-        if args.input.resolve() == args.output.resolve() or os.path.lexists(args.output):
-            raise SignError("Choose a new output path; no existing file will be replaced.")
-        data = read_limited(args.input, MAX_INPUT)
-        if data.startswith(b"AEA1"):
-            raise SignError("Input is already signed. Provide the unsigned workflow for linting.")
-        finding = validate(plistlib.loads(data), args.target, args.min_os)
-        errors = finding.by("error")
-        if errors:
-            raise SignError("Lint failed (%d errors). Run validate_shortcut.py for details." % len(errors))
-        native = args.backend == "native" or (args.backend == "auto" and sys.platform == "darwin")
-        if args.backend == "native" and sys.platform != "darwin":
-            raise SignError("Native signing is available only on macOS.")
-        if native:
-            signed = native_sign(data, args.mode)
-            if signed is not None:
-                private_write(args.output, signed)
-                print("Signed with macOS:", args.output)
-                return 0
-            if args.backend != "auto" or args.mode != "anyone":
-                raise SignError("Native signing requires Apple Account sign-in.")
-            print("Native signing requires Apple Account sign-in; trying hosted signing.", file=sys.stderr)
-        if args.mode != "anyone":
-            raise SignError("Shortcuty only supports anyone signing. No file was uploaded.")
-        ensure_consent(args.accept_hosted_upload)
-        signed = hosted_sign(data)
-        private_write(args.output, signed)
-        print("Signed with Shortcuty:", args.output)
-        return 0
-    except (SignError, plistlib.InvalidFileException, ExpatError, OSError, EOFError, ValueError,
-            subprocess.TimeoutExpired) as exc:
-        print("Signing failed:", str(exc) if isinstance(exc, SignError) else type(exc).__name__, file=sys.stderr)
+        return run(args)
+    except (SignError, ShortcutFileError) as exc:
+        print("Not signed. %s" % exc, file=sys.stderr)
         return 1
+
+
+def run(args):
+    plist = load_shortcut(args.source)
+    with open(args.source, "rb") as file:
+        if file.read(len(MAGIC)) == MAGIC:
+            raise SignError("%s is already signed. To change it, write an editable copy first: "
+                            "inspect_shortcut.py FILE --extract COPY" % args.source.name)
+    check_lint(plist, args.target, args.min_os)
+    output = args.output or default_output(args.source)
+    check_output(args.source, output, args.force)
+    data = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
+
+    signed, how = None, "by this Mac; nothing was uploaded"
+    if args.backend == "native" or args.backend == "auto" and sys.platform == "darwin":
+        try:
+            signed = native_sign(data, args.mode)
+        except MacNotReady as exc:
+            if args.backend == "native":
+                raise
+            print("%s A web service can sign it instead." % exc)
+    if signed is None:
+        host = check_server(args.server)
+        if args.mode != "anyone":
+            raise SignError("Only a Mac can sign for people who know you. Use --mode anyone for the web service.")
+        if len(data) > MAX_UPLOAD:
+            raise SignError("This shortcut is too large for the web service (%d MB at most)." % (MAX_UPLOAD >> 20))
+        code = approval_code(args.server, data)
+        if args.accept_upload != code:
+            ask_first(plist, installed_name(output), len(data), host, code, args.accept_upload)
+            return 3
+        signed = hosted_sign(args.server, host, data)
+        how = "by %s" % host
+        how += check_result(plist, signed, args.allow_unverified)
+
+    save(output, signed, args.force)
+    print('Signed %s.\nFile: %s\nName on the iPhone: "%s" (taken from the file name)'
+          % (how, output, installed_name(output)))
+    return 0
+
+
+# ------------------------------------------------------- before signing ----
+
+def check_lint(plist, target, min_os):
+    for platform in ("ios", "macos") if target == "both" else (target,):
+        errors = validate(plist, platform, min_os).by("error")
+        if errors:
+            raise SignError("Fix these lint errors first:\n" + "\n".join(
+                "  [%s] %s" % (error["code"], error["message"]) for error in errors))
+
+
+def default_output(source):
+    """Say Hello.unsigned.shortcut -> Say Hello.shortcut, since the file name becomes the shortcut's name."""
+    output = source.with_name(installed_name(source) + ".shortcut")
+    return source.parent / "signed" / output.name if output == source else output
+
+
+def check_output(source, output, force):
+    """Find out before the upload, not after it, when the signed file could not be saved."""
+    if output.exists() and output.samefile(source):
+        raise SignError("The signed file would replace the original: they are the same file.")
+    if output.exists() and not force:
+        raise SignError("%s already exists. Choose another name with -o, or replace it with --force." % output)
+    folder = output.parent
+    while not folder.exists():
+        folder = folder.parent
+    try:
+        with tempfile.TemporaryFile(dir=str(folder)):
+            pass
+    except OSError as exc:
+        raise SignError("The signed file cannot be saved in %s (%s)." % (folder, exc.strerror)) from None
+
+
+def check_server(url):
+    """The host name of the service. Plain http is only for a service on this computer or network."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        local = ipaddress.ip_address(host).is_private
+    except ValueError:
+        local = host == "localhost"
+    if not host or parts.scheme != "https" and not (parts.scheme == "http" and local):
+        raise SignError("The signing service needs an https address, not %s" % url)
+    return host
+
+
+def approval_code(server, data):
+    """Ties the person's yes to this exact shortcut and this service."""
+    return hashlib.sha256(server.encode() + b"\n" + data).hexdigest()[:8]
+
+
+def ask_first(plist, name, size, host, code, previous):
+    count = len(plist["WFWorkflowActions"])
+    print("Nothing was uploaded yet: a web service has to sign this shortcut, and the person must agree first.\n")
+    if previous:
+        print("  The code %s does not match: the shortcut or the service changed since it was shown.\n" % previous)
+    print("  Shortcut: %s (%d action%s, %.1f KB)" % (name, count, "" if count == 1 else "s", size / 1024))
+    print("  Goes to:  %s, which receives everything in it" % host)
+    found = find_private_data(plist)
+    if found:
+        print("  Looks private (shortened here, sent in full):")
+        for item in found[:20]:
+            where = "setup" if item.action is None else "action %d" % (item.action + 1)
+            print("    - %s: %s %s" % (where, item.kind, item.shown))
+        if len(found) > 20:
+            print("    - and %d more" % (len(found) - 20))
+    else:
+        print("  No phone numbers, emails, contacts, places, passwords or keys were recognized in it.")
+    print("\nShow this to the person. When they agree, run the same command again with:\n  --accept-upload %s" % code)
+
+
+# -------------------------------------------------------------- signing ----
+
+def native_sign(data, mode):
+    """Sign with Apple's own tool. Raises MacNotReady when the Mac has no tool or no iCloud sign-in."""
+    if sys.platform != "darwin":
+        raise SignError("Apple's signing tool only exists on a Mac. Use --backend hosted here.")
+    tool = shutil.which("shortcuts")
+    if not tool:
+        raise MacNotReady("This Mac has no shortcuts command (it needs macOS 12 or newer).")
+    with tempfile.TemporaryDirectory() as folder:
+        source, output = Path(folder, "in.shortcut"), Path(folder, "out.shortcut")
+        source.write_bytes(data)
+        try:
+            done = subprocess.run([tool, "sign", "--mode", mode, "--input", str(source), "--output", str(output)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise SignError("Apple's signing tool did not finish in %d seconds." % TIMEOUT) from None
+        said = done.stdout.decode("utf-8", "replace").strip()
+        if SIGN_IN.search(said) and not output.exists():
+            raise MacNotReady("This Mac is not signed in to iCloud, which Apple's signing tool needs.")
+        if done.returncode or not output.exists():
+            raise SignError("Apple's signing tool failed: %s" % shorten(said))
+        return output.read_bytes()
+
+
+class NoRedirect(HTTPRedirectHandler):
+    """The approval names one service, so the upload never follows a redirect to another."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+def hosted_sign(server, host, data):
+    request = Request(server, data=data, headers={"Content-Type": "application/octet-stream",
+                                                  "Accept": "application/octet-stream"})
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            with build_opener(NoRedirect()).open(request, timeout=TIMEOUT) as answer:
+                signed = answer.read(MAX_DOWNLOAD + 1)
+                checksum = answer.headers.get("X-Shortcut-Signed-SHA256")
+            break
+        except HTTPError as exc:
+            with exc:
+                if exc.code in (429, 503) and attempt < ATTEMPTS:
+                    wait = exc.headers.get("Retry-After", "")
+                    time.sleep(min(int(wait), 30) if wait.isdecimal() else 2 * attempt)
+                    continue
+                raise SignError("%s answered: %s" % (host, service_error(exc))) from None
+        except (URLError, HTTPException, OSError) as exc:
+            raise SignError("This computer could not reach %s (%s)." % (host, getattr(exc, "reason", exc))) from None
+    if not signed.startswith(MAGIC):
+        raise SignError("%s sent back something that is not a signed shortcut." % host)
+    if len(signed) > MAX_DOWNLOAD or checksum and checksum.lower() != hashlib.sha256(signed).hexdigest():
+        raise SignError("The signed file was damaged on the way back. Try again.")
+    return signed
+
+
+def service_error(exc):
+    """The service's own explanation, for example: Needs a newer version. (code, HTTP 422)"""
+    try:
+        error = json.loads(exc.read(65536))["error"]
+        return "%s (%s, HTTP %d)" % (shorten(str(error["message"])), shorten(str(error["code"])), exc.code)
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        return "HTTP %d %s" % (exc.code, exc.reason)
+
+
+def shorten(text):
+    return re.sub(r"\s+", " ", text)[:300]
+
+
+# -------------------------------------------------------- after signing ----
+
+def check_result(sent, signed, allow_unverified):
+    """Open the signed file and make sure that it still holds the shortcut that was sent."""
+    try:
+        received = read_signed_plist(signed)
+    except SignedFileError as exc:
+        if allow_unverified:
+            return ". It could not be compared with the original, so look through it on the iPhone before running it"
+        raise SignError("The signed file could not be opened to compare it with the original: %s "
+                        "To keep it anyway, add --allow-unverified." % exc) from None
+    if any((sent.get(key) or None) != (received.get(key) or None) for key in BEHAVIOUR):
+        raise SignError("The service sent back a different shortcut, so it was thrown away.")
+    return " and checked: it holds exactly the actions that were sent"
+
+
+def save(path, data, force):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb" if force else "xb") as file:
+            file.write(data)
+    except OSError as exc:
+        raise SignError("The signed file could not be saved as %s (%s)." % (path, exc.strerror)) from None
 
 
 if __name__ == "__main__":

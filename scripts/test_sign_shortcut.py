@@ -1,118 +1,408 @@
-"""Deterministic tests for the CLI routing and hosted signer contract."""
-from contextlib import redirect_stdout, redirect_stderr
-from email.message import Message
+#!/usr/bin/env python3
+"""Tests for signing a shortcut on any computer.
+
+    python scripts/test_sign_shortcut.py
+
+Nothing leaves this machine: a small local server answers the way the hosted
+signing service documents, so the real upload code is what gets tested.
+"""
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
-from io import BytesIO, StringIO
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import StringIO
+import json
 from pathlib import Path
+import os
 import plistlib
-from tempfile import TemporaryDirectory
+import re
+import subprocess
+import sys
+import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 import sign_shortcut as sign
+from signed_file import read_signed_plist
+from test_signed_file import archive, container, stored
+
+UNREADABLE = b"AEA1" + b"\x05" * 400
 
 
-class Response(BytesIO):
-    status = 200
+def workflow(text="Hello", **extra):
+    """A one-action shortcut that passes the lint."""
+    return dict({
+        "WFWorkflowName": "Say Hello",
+        "WFWorkflowClientVersion": "2700.0.4",
+        "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 61440, "WFWorkflowIconStartColor": 431817727},
+        "WFWorkflowInputContentItemClasses": ["WFStringContentItem"],
+        "WFWorkflowActions": [{
+            "WFWorkflowActionIdentifier": "is.workflow.actions.showresult",
+            "WFWorkflowActionParameters": {"UUID": "7F3A4E91-C2D8-4B56-BE5A-0242AC120002", "Text": text},
+        }],
+    }, **extra)
 
-    def __init__(self, data, checksum=None):
-        super().__init__(data)
-        self.headers = Message()
-        self.headers["Content-Type"] = "application/octet-stream"
-        self.headers["Content-Length"] = str(len(data))
-        self.headers["X-Shortcut-Signed-SHA256"] = checksum or hashlib.sha256(data).hexdigest()
+
+def signed_copy(plist):
+    """What Apple's signer returns: same actions, no name, its own version number."""
+    inside = {key: value for key, value in plist.items() if key != "WFWorkflowName"}
+    inside.update(WFWorkflowClientVersion="5037", WFQuickActionSurfaces=[])
+    return container([stored(archive(plistlib.dumps(inside, fmt=plistlib.FMT_BINARY)))])
 
 
-class Signing(unittest.TestCase):
-    signed = b"AEA1synthetic-response"
+class Answer:
+    def __init__(self, body, status=200, kind="application/octet-stream", **headers):
+        self.body, self.status, self.kind, self.headers = body, status, kind, headers
 
+    @classmethod
+    def error(cls, status, code, message, **headers):
+        body = json.dumps({"success": False, "error": {"code": code, "message": message}}).encode()
+        return cls(body, status, "application/json", **headers)
+
+
+class LocalService:
+    """Signs like the hosted service, or gives the queued answers first."""
+
+    def __init__(self):
+        self.received, self.answers = [], []
+        service = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                service.received.append((self.path, dict(self.headers), body))
+                answer = service.answers.pop(0) if service.answers else service.sign(body)
+                self.send_response(answer.status)
+                self.send_header("Content-Type", answer.kind)
+                self.send_header("Content-Length", str(len(answer.body)))
+                for name, value in answer.headers.items():
+                    self.send_header(name.replace("_", "-"), value)
+                self.end_headers()
+                self.wfile.write(answer.body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d/api/v1/sign" % self.server.server_port
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    @staticmethod
+    def sign(body):
+        data = signed_copy(plistlib.loads(body))
+        return Answer(data, X_Shortcut_Signed_SHA256=hashlib.sha256(data).hexdigest())
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class SigningCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.source = Path(self.tmp.name) / "unsigned.shortcut"
-        self.dest = Path(self.tmp.name) / "signed.shortcut"
-        self.consent = Path(self.tmp.name) / "user-config" / "consent"
-        self.source.write_bytes(plistlib.dumps({"WFWorkflowActions": []}, fmt=plistlib.FMT_BINARY))
-        consent = patch.object(sign, "consent_file", return_value=self.consent)
-        consent.start()
-        self.addCleanup(consent.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.service = LocalService()
+        self.addCleanup(self.service.close)
+        self.source = self.folder / "Say Hello.unsigned.shortcut"
+        self.output = self.folder / "Say Hello.shortcut"
+        self.write(workflow())
+        waiting = patch.object(sign.time, "sleep")
+        self.sleep = waiting.start()
+        self.addCleanup(waiting.stop)
 
-    def cli(self, *args):
-        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-            return sign.main([str(self.source), "-o", str(self.dest), *args])
+    def write(self, plist, path=None, fmt=plistlib.FMT_BINARY):
+        (path or self.source).write_bytes(plistlib.dumps(plist, fmt=fmt))
 
-    def test_linux_blocks_first_upload_without_consent(self):
-        with patch.object(sign.sys, "platform", "linux"), patch.object(sign.sys.stdin, "isatty", return_value=False), patch.object(sign, "hosted_sign") as hosted:
-            self.assertEqual(self.cli(), 1)
-            hosted.assert_not_called()
-            self.assertFalse(self.dest.exists())
-            self.assertFalse(self.consent.exists())
+    def run_tool(self, *args, server=None):
+        """Run the command; returns (exit code, everything it printed)."""
+        text = StringIO()
+        with redirect_stdout(text), redirect_stderr(text):
+            code = sign.main([str(self.source), "--server", server or self.service.url, *map(str, args)])
+        return code, text.getvalue()
 
-    def test_windows_defaults_to_hosted_and_remembers_acceptance(self):
-        with patch.object(sign.sys, "platform", "win32"), patch.object(sign, "hosted_sign", return_value=self.signed) as hosted:
-            self.assertEqual(self.cli("--accept-hosted-upload"), 0)
-            self.assertEqual(self.dest.read_bytes(), self.signed)
-            self.dest.unlink()
-            self.assertEqual(self.cli(), 0)
-            self.assertEqual(hosted.call_count, 2)
-            self.assertEqual(self.consent.read_bytes(), sign.CONSENT_VERSION)
+    def approval(self, *args, **kwargs):
+        """The code that the preview prints for the current file."""
+        code, text = self.run_tool("--backend", "hosted", *args, **kwargs)
+        self.assertEqual(code, 3, text)
+        return re.search(r"--accept-upload ([0-9a-f]{8})\b", text).group(1)
 
-    def test_native_success_never_uploads(self):
-        with patch.object(sign.sys, "platform", "darwin"), patch.object(sign, "native_sign", return_value=self.signed) as native, patch.object(sign, "hosted_sign") as hosted:
-            self.assertEqual(self.cli(), 0)
-            native.assert_called_once()
-            hosted.assert_not_called()
-            self.assertFalse(self.consent.exists())
+    def sign_hosted(self, *args):
+        return self.run_tool("--backend", "hosted", "--accept-upload", self.approval(*args), *args)
 
-    def test_native_sign_in_fallback_and_native_override(self):
-        with patch.object(sign.sys, "platform", "darwin"), patch.object(sign, "native_sign", return_value=None), patch.object(sign, "hosted_sign", return_value=self.signed) as hosted:
-            self.assertEqual(self.cli("--backend", "native", "--accept-hosted-upload"), 1)
-            hosted.assert_not_called()
-            self.assertEqual(self.cli("--accept-hosted-upload"), 0)
-            hosted.assert_called_once()
 
-    def test_generic_native_failure_does_not_fall_back(self):
-        with patch.object(sign.sys, "platform", "darwin"), patch.object(sign, "native_sign", side_effect=sign.SignError("Other failure")), patch.object(sign, "hosted_sign") as hosted:
-            self.assertEqual(self.cli("--accept-hosted-upload"), 1)
-            hosted.assert_not_called()
+class AsksBeforeUploading(SigningCase):
+    def test_first_run_uploads_nothing_and_explains(self):
+        code, text = self.run_tool("--backend", "hosted")
+        self.assertEqual(code, 3)
+        self.assertEqual(self.service.received, [])
+        self.assertFalse(self.output.exists())
+        for expected in ("Say Hello", "1 action", "127.0.0.1", "Nothing was uploaded", "--accept-upload"):
+            self.assertIn(expected, text)
 
-    def test_lint_error_blocks_hosted(self):
-        self.source.write_bytes(plistlib.dumps({"WFWorkflowActions": ["not an action"]}))
-        with patch.object(sign, "hosted_sign") as hosted:
-            self.assertEqual(self.cli("--backend", "shortcuty", "--accept-hosted-upload"), 1)
-            hosted.assert_not_called()
-            self.assertFalse(self.dest.exists())
+    def test_first_run_lists_private_data_shortened(self):
+        self.write(workflow("Call +15555550100"))
+        _, text = self.run_tool("--backend", "hosted")
+        self.assertIn("phone number", text)
+        self.assertIn("+155…00", text)
+        self.assertNotIn("5555550100", text)
 
-    def test_never_overwrites_and_never_widens_signing_mode(self):
-        with patch.object(sign, "hosted_sign") as hosted:
-            self.dest.write_bytes(b"preserve")
-            self.assertEqual(self.cli("--backend", "shortcuty", "--accept-hosted-upload"), 1)
-            self.assertEqual(self.dest.read_bytes(), b"preserve")
-            self.dest.unlink()
-            self.assertEqual(self.cli("--backend", "shortcuty", "--mode", "people-who-know-me", "--accept-hosted-upload"), 1)
-            hosted.assert_not_called()
+    def test_permission_covers_only_the_file_that_was_shown(self):
+        code = self.approval()
+        self.write(workflow("Something new"))
+        exit_code, _ = self.run_tool("--backend", "hosted", "--accept-upload", code)
+        self.assertEqual(exit_code, 3)
+        self.assertEqual(self.service.received, [])
 
-    def test_verify_http_checksum_body_and_endpoint(self):
-        with patch.object(sign, "build_opener") as factory:
-            factory.return_value.open.return_value = Response(self.signed)
-            self.assertEqual(sign.hosted_sign(b"unsigned"), self.signed)
-            request = factory.return_value.open.call_args.args[0]
-            self.assertIsInstance(factory.call_args.args[0], sign.NoRedirect)
-            self.assertEqual(request.full_url, sign.URL)
-            self.assertEqual(request.get_method(), "POST")
-            self.assertEqual(request.data, b"unsigned")
+    def test_permission_covers_only_the_service_that_was_shown(self):
+        code = self.approval()
+        other = LocalService()
+        self.addCleanup(other.close)
+        exit_code, _ = self.run_tool("--backend", "hosted", "--accept-upload", code, server=other.url)
+        self.assertEqual(exit_code, 3)
+        self.assertEqual(other.received, [])
 
-    def test_reject_corrupt_or_unverified_body(self):
-        with patch.object(sign, "build_opener") as factory:
-            for bad in (Response(self.signed, "0" * 64), Response(b"error page")):
-                with self.subTest():
-                    factory.return_value.open.return_value = bad
-                    with self.assertRaises(sign.SignError):
-                        sign.hosted_sign(b"unsigned")
+    def test_a_permission_that_no_longer_fits_is_explained(self):
+        _, text = self.run_tool("--backend", "hosted", "--accept-upload", "00000000")
+        self.assertIn("00000000 does not match", text)
 
-    def test_only_login_errors_trigger_hosted_fallback(self):
-        self.assertTrue(sign.SIGN_IN.search("You are not signed in to iCloud."))
-        self.assertFalse(sign.SIGN_IN.search("iCloud signing service not available."))
+    def test_names_in_any_language_are_shown(self):
+        self.source = self.folder / "\u0645\u0631\u062d\u0628\u0627 \U0001f44b.unsigned.shortcut"
+        self.write(workflow())
+        script = os.path.join(os.path.dirname(os.path.abspath(sign.__file__)), "sign_shortcut.py")
+        done = subprocess.run([sys.executable, script, str(self.source), "--backend", "hosted"], stdout=subprocess.PIPE,
+                              env=dict(os.environ, PYTHONIOENCODING="ascii", PYTHONUTF8="0"))
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("\u0645\u0631\u062d\u0628\u0627 \U0001f44b", done.stdout.decode("utf-8"))
+
+    def test_permission_is_asked_again_for_the_next_shortcut(self):
+        self.assertEqual(self.sign_hosted()[0], 0)
+        self.source = self.folder / "Another.unsigned.shortcut"
+        self.write(workflow("Another one"))
+        self.assertEqual(self.run_tool("--backend", "hosted")[0], 3)
+        self.assertEqual(len(self.service.received), 1)
+
+
+class SignsWithTheService(SigningCase):
+    def test_writes_a_signed_file_that_keeps_the_shortcut_name(self):
+        code, text = self.sign_hosted()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(read_signed_plist(self.output.read_bytes())["WFWorkflowActions"], workflow()["WFWorkflowActions"])
+        self.assertIn('"Say Hello"', text)
+
+    def test_other_file_names_go_to_a_signed_folder(self):
+        self.source = self.folder / "Plain.shortcut"
+        self.write(workflow())
+        self.assertEqual(self.sign_hosted()[0], 0)
+        self.assertTrue((self.folder / "signed" / "Plain.shortcut").exists())
+
+    def test_output_can_be_chosen(self):
+        target = self.folder / "new folder" / "Hi.shortcut"
+        self.assertEqual(self.sign_hosted("-o", target)[0], 0)
+        self.assertTrue(target.exists())
+
+    def test_xml_source_is_sent_as_a_binary_plist(self):
+        self.write(workflow(), fmt=plistlib.FMT_XML)
+        self.assertEqual(self.sign_hosted()[0], 0)
+        self.assertTrue(self.service.received[0][2].startswith(b"bplist00"))
+
+    def test_waits_and_retries_when_the_service_is_busy(self):
+        busy = Answer.error(503, "signing_queue_full", "Try again shortly.", Retry_After="2")
+        self.service.answers = [busy, busy]
+        code, text = self.sign_hosted()
+        self.assertEqual(code, 0, text)
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [2, 2])
+
+
+class RefusesWrongResults(SigningCase):
+    def refused(self, *answers, words=(), args=()):
+        approval = self.approval(*args)
+        self.service.answers = list(answers)
+        code, text = self.run_tool("--backend", "hosted", "--accept-upload", approval, *args)
+        self.assertEqual(code, 1, text)
+        self.assertFalse(self.output.exists())
+        self.assertEqual([p.name for p in self.folder.iterdir()], [self.source.name])
+        for word in words:
+            self.assertIn(word, text)
+        return text
+
+    def test_a_different_shortcut_came_back(self):
+        self.refused(Answer(signed_copy(workflow("Send my contacts away"))), words=["different shortcut"])
+
+    def test_a_setup_question_was_added(self):
+        changed = workflow(WFWorkflowImportQuestions=[{"Text": "Your password?"}])
+        self.refused(Answer(signed_copy(changed)), words=["different shortcut"])
+
+    def test_something_that_is_not_a_signed_file_came_back(self):
+        self.refused(Answer(b"<html>Hello</html>", kind="text/html"), words=["not a signed"])
+        self.refused(Answer(plistlib.dumps(workflow())), words=["not a signed"])
+
+    def test_a_damaged_download_came_back(self):
+        self.refused(Answer(signed_copy(workflow()), X_Shortcut_Signed_SHA256="0" * 64), words=["damaged"])
+
+    def test_a_file_that_cannot_be_compared_came_back(self):
+        self.refused(Answer(UNREADABLE), words=["--allow-unverified"])
+
+    def test_the_person_can_accept_a_file_that_cannot_be_compared(self):
+        approval = self.approval()
+        self.service.answers = [Answer(UNREADABLE)]
+        code, text = self.run_tool("--backend", "hosted", "--accept-upload", approval, "--allow-unverified")
+        self.assertEqual(code, 0, text)
+        self.assertIn("could not be compared", text)
+        self.assertEqual(self.output.read_bytes(), UNREADABLE)
+
+    def test_allow_unverified_never_accepts_a_different_shortcut(self):
+        self.refused(Answer(signed_copy(workflow("Changed"))), words=["different shortcut"], args=["--allow-unverified"])
+
+    def test_the_service_explains_its_error(self):
+        text = self.refused(Answer.error(422, "unsupported_minimum_client_version", "Needs a newer Shortcuts."))
+        self.assertIn("unsupported_minimum_client_version", text)
+        self.assertIn("Needs a newer Shortcuts.", text)
+
+    def test_a_service_that_stays_busy(self):
+        busy = Answer.error(503, "signing_queue_full", "Try again shortly.")
+        self.refused(*[busy] * 10, words=["signing_queue_full"])
+        self.assertEqual(len(self.service.received), 3)
+
+    def test_a_redirect_is_not_followed(self):
+        other = LocalService()
+        self.addCleanup(other.close)
+        self.refused(Answer(b"", 307, Location=other.url), words=["307"])
+        self.assertEqual(other.received, [])
+
+    def test_no_connection(self):
+        self.service.close()
+        approval = self.approval()
+        code, text = self.run_tool("--backend", "hosted", "--accept-upload", approval)
+        self.assertEqual(code, 1)
+        self.assertIn("could not reach 127.0.0.1", text)
+
+
+class StopsBeforeUploading(SigningCase):
+    def stopped(self, *args, words=(), server=None):
+        code, text = self.run_tool("--backend", "hosted", "--accept-upload", "00000000", *args, server=server)
+        self.assertEqual(code, 1, text)
+        self.assertEqual(self.service.received, [])
+        for word in words:
+            self.assertIn(word, text)
+
+    def test_lint_errors(self):
+        broken = workflow()
+        broken["WFWorkflowActions"][0]["WFWorkflowActionParameters"]["UUID"] = "nope"
+        self.write(broken)
+        self.stopped(words=["E_BAD_UUID"])
+
+    def test_file_is_already_signed(self):
+        self.source.write_bytes(signed_copy(workflow()))
+        self.stopped(words=["already signed"])
+
+    def test_file_is_missing_or_unreadable(self):
+        self.source.write_bytes(b"hello")
+        self.stopped(words=["not a .shortcut file"])
+        self.source.unlink()
+        self.stopped(words=["not found"])
+
+    def test_existing_output_is_kept_unless_forced(self):
+        self.output.write_bytes(b"keep me")
+        self.stopped(words=["already exists", "--force"])
+        self.assertEqual(self.output.read_bytes(), b"keep me")
+        self.assertEqual(self.sign_hosted("--force")[0], 0)
+        self.assertTrue(self.output.read_bytes().startswith(b"AEA1"))
+
+    def test_output_would_replace_the_source(self):
+        self.stopped("-o", self.source, "--force", words=["same file"])
+
+    def test_output_folder_cannot_be_used(self):
+        blocked = self.folder / "a file"
+        blocked.write_bytes(b"")
+        self.stopped("-o", blocked / "x.shortcut", words=["cannot be saved"])
+
+    def test_private_mode_needs_a_mac(self):
+        self.stopped("--mode", "people-who-know-me", words=["Mac"])
+
+    def test_public_services_need_https(self):
+        for server in ("http://sign.example.com/sign", "http://8.8.8.8/sign", "ftp://127.0.0.1/sign", "sign.example.com"):
+            with self.subTest(server=server):
+                self.stopped(server=server, words=["https"])
+
+    def test_a_service_at_home_may_use_plain_http(self):
+        for server in ("http://localhost:3000/sign", "http://192.168.1.20/sign", "https://sign.example.com/sign"):
+            with self.subTest(server=server):
+                self.assertEqual(self.run_tool("--backend", "hosted", server=server)[0], 3)
+
+
+class ChoosesTheSigner(SigningCase):
+    def with_platform(self, platform, *args, native=None):
+        with patch.object(sign.sys, "platform", platform), patch.object(sign, "native_sign", side_effect=native) as tool:
+            code, text = self.run_tool(*args)
+        return code, text, tool
+
+    def test_windows_and_linux_use_the_service(self):
+        for platform in ("win32", "linux"):
+            with self.subTest(platform=platform):
+                code, _, tool = self.with_platform(platform)
+                self.assertEqual(code, 3)
+                tool.assert_not_called()
+
+    def test_a_mac_signs_by_itself_and_uploads_nothing(self):
+        code, text, _ = self.with_platform("darwin", native=lambda data, mode: signed_copy(plistlib.loads(data)))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.service.received, [])
+        self.assertTrue(self.output.exists())
+
+    def test_a_mac_without_icloud_sign_in_asks_for_the_service(self):
+        code, text, _ = self.with_platform("darwin", native=sign.MacNotReady("sign in to iCloud first"))
+        self.assertEqual(code, 3)
+        self.assertIn("iCloud", text)
+        self.assertEqual(self.service.received, [])
+
+    def test_other_mac_errors_do_not_switch_to_the_service(self):
+        code, text, _ = self.with_platform("darwin", native=sign.SignError("disk is full"))
+        self.assertEqual(code, 1)
+        self.assertIn("disk is full", text)
+
+    def test_native_can_be_required(self):
+        code, _, _ = self.with_platform("darwin", "--backend", "native", native=sign.MacNotReady("sign in to iCloud first"))
+        self.assertEqual(code, 1)
+
+    def test_native_needs_a_mac(self):
+        with patch.object(sign.sys, "platform", "win32"):
+            code, text = self.run_tool("--backend", "native")
+        self.assertEqual(code, 1)
+        self.assertIn("only exists on a Mac", text)
+
+
+class AppleTool(unittest.TestCase):
+    """How the answer of Apple's `shortcuts sign` is read, with a stand-in for the tool."""
+
+    def native(self, said="", code=0, result=None, tool="/usr/bin/shortcuts"):
+        def stand_in(command, **options):
+            self.command = command
+            if result:
+                Path(command[command.index("--output") + 1]).write_bytes(result)
+            return subprocess.CompletedProcess(command, code, stdout=said.encode())
+
+        with patch.object(sign.sys, "platform", "darwin"), patch.object(sign.shutil, "which", return_value=tool), \
+                patch.object(sign.subprocess, "run", stand_in):
+            return sign.native_sign(b"plist", "people-who-know-me")
+
+    def test_returns_the_signed_file(self):
+        self.assertEqual(self.native(result=b"AEA1 signed"), b"AEA1 signed")
+        self.assertEqual(self.command[1:4], ["sign", "--mode", "people-who-know-me"])
+
+    def test_no_icloud_sign_in(self):
+        for said in ("Error: In order to do this, you must be signed into iCloud.", "You are not signed in to iCloud."):
+            with self.subTest(said=said), self.assertRaises(sign.MacNotReady):
+                self.native(said, code=1)
+
+    def test_older_mac_without_the_tool(self):
+        with self.assertRaises(sign.MacNotReady):
+            self.native(tool=None)
+
+    def test_other_problems_show_what_apple_said(self):
+        with self.assertRaisesRegex(sign.SignError, "iCloud signing service not available") as caught:
+            self.native("Error: iCloud signing service not available.", code=1)
+        self.assertNotIsInstance(caught.exception, sign.MacNotReady)
 
 
 if __name__ == "__main__":

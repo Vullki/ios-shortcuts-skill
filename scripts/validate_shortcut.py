@@ -23,11 +23,9 @@ import json
 import os
 import re
 import sys
-from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shortcut_lib import A, PLACEHOLDER, load_shortcut  # noqa: E402
-from signed_file import SignedFileError  # noqa: E402
+from shortcut_lib import A, PLACEHOLDER, ShortcutFileError, load_shortcut  # noqa: E402
 
 try:  # keep UTF-8 printable on legacy Windows consoles (cp1252)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -526,12 +524,8 @@ def load_any(path):
     """Load a signed or unsigned shortcut for a command, or exit with one plain sentence."""
     try:
         return load_shortcut(path)
-    except FileNotFoundError:
-        sys.exit("File not found: %s" % path)
-    except SignedFileError as exc:
-        sys.exit("%s: %s" % (path, exc))
-    except (OSError, ValueError, ExpatError) as exc:
-        sys.exit("%s is not a .shortcut file that can be read (%s)." % (path, type(exc).__name__))
+    except ShortcutFileError as exc:
+        sys.exit(str(exc))
 
 
 def format_human(findings: Findings, path, target, min_os):

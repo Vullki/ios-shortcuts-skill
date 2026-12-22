@@ -16,8 +16,9 @@ import os
 import plistlib
 import re
 import uuid
+from xml.parsers.expat import ExpatError
 
-from signed_file import MAGIC as SIGNED_MAGIC, read_signed_plist
+from signed_file import MAGIC as SIGNED_MAGIC, SignedFileError, read_signed_plist
 
 PLACEHOLDER = "\ufffc"  # U+FFFC OBJECT REPLACEMENT CHARACTER — attachment marker inside token strings
 A = "is.workflow.actions."
@@ -46,11 +47,23 @@ def set_uuid_seed(seed):
     _UUID_COUNTER = 0
 
 
+class ShortcutFileError(ValueError):
+    """The file cannot be opened as a shortcut; the message says why in one plain sentence."""
+
+
 def load_shortcut(path):
     """The shortcut in a .shortcut or .plist file, signed or not, as a dictionary."""
-    with open(path, "rb") as f:
-        data = f.read()
-    return read_signed_plist(data) if data.startswith(SIGNED_MAGIC) else plistlib.loads(data)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        return read_signed_plist(data) if data.startswith(SIGNED_MAGIC) else plistlib.loads(data)
+    except FileNotFoundError:
+        raise ShortcutFileError("File not found: %s" % path) from None
+    except SignedFileError as exc:
+        raise ShortcutFileError("%s: %s" % (path, exc)) from None
+    except (OSError, ValueError, ExpatError) as exc:
+        raise ShortcutFileError("%s is not a .shortcut file that can be read (%s)."
+                                % (path, type(exc).__name__)) from None
 
 
 def installed_name(path):
