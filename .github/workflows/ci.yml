@@ -17,8 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-26 on purpose: macos-latest had no free machine for hours on 2026-12-22.
-        os: [ubuntu-latest, windows-latest, macos-26]
+        # Exact Mac types on purpose: macos-latest had no free machine on the evening of 2026-12-22.
+        os: [ubuntu-latest, windows-latest, macos-26, macos-15-intel]
         python-version: ["3.9", "3.14"]
         # ubuntu-latest has no Python 3.9 anymore, so 24.04 tests it.
         exclude:
