@@ -25,6 +25,8 @@ yet, so confirm each one with a failing test before changing anything.
 
 ## Reading, building and checking
 
+- A menu row with a variable in its title opened on an iPhone, but nobody has tapped it there yet to see its steps run.
+- Signing on a real Mac is only tested with a simulated Mac.
 - `inspect_shortcut.py`: number the action that a value comes from; show every setting, repeated dictionary keys, the
   suggested answers of import questions, and "Otherwise If" from iOS 27.
 - `--extract` and `--json`: keep Windows line breaks, bytes and dates.
