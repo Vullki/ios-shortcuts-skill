@@ -12,9 +12,12 @@ See references/file-format.md for the full anatomy.
 """
 from __future__ import annotations
 
+import os
 import plistlib
 import re
 import uuid
+
+from signed_file import MAGIC as SIGNED_MAGIC, read_signed_plist
 
 PLACEHOLDER = "\ufffc"  # U+FFFC OBJECT REPLACEMENT CHARACTER — attachment marker inside token strings
 A = "is.workflow.actions."
@@ -41,6 +44,18 @@ def set_uuid_seed(seed):
     global _UUID_SEED, _UUID_COUNTER
     _UUID_SEED = seed
     _UUID_COUNTER = 0
+
+
+def load_shortcut(path):
+    """The shortcut in a .shortcut or .plist file, signed or not, as a dictionary."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return read_signed_plist(data) if data.startswith(SIGNED_MAGIC) else plistlib.loads(data)
+
+
+def installed_name(path):
+    """The name a file gets on the iPhone: signing drops WFWorkflowName, so the file name decides."""
+    return re.sub(r"(\.unsigned)?\.(shortcut|plist)$", "", os.path.basename(str(path)), flags=re.IGNORECASE)
 
 
 def utf16_len(s: str) -> int:
@@ -433,16 +448,3 @@ class ShortcutBuilder:
     def dump(self, path, fmt=plistlib.FMT_BINARY):
         with open(path, "wb") as f:
             plistlib.dump(self.to_plist(), f, fmt=fmt)
-
-    @staticmethod
-    def load(path):
-        """Load an unsigned .shortcut/.plist. Raises on signed AEA1 files."""
-        with open(path, "rb") as f:
-            head = f.read(8)
-        if head[:4] == b"AEA1":
-            raise ValueError(
-                "signed Apple Encrypted Archive (AEA1) — get the unsigned plist first "
-                "(see references/file-format.md, 'Getting the unsigned plist out of a signed file')"
-            )
-        with open(path, "rb") as f:
-            return plistlib.load(f)

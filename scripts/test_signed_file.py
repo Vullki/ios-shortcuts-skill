@@ -8,8 +8,12 @@ so the decoder is checked against a known answer and not against itself.
 """
 import base64
 import hashlib
+import os
 import plistlib
 import random
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from signed_file import SignedFileError, read_signed, read_signed_plist
@@ -208,6 +212,73 @@ class RefuseBadInput(unittest.TestCase):
                 except SignedFileError:
                     continue
                 self.assertEqual(result, sample_workflow(count))
+
+
+class ToolsOpenSignedFiles(unittest.TestCase):
+    """Shortcuts exported from an iPhone are signed, so every tool must open them."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.signed = self.path("Water Plants.shortcut")
+        self.write(self.signed, container([unpack(LZVN_SAMPLE)]))
+
+    def path(self, name):
+        return os.path.join(self.folder, name)
+
+    def write(self, path, data):
+        with open(path, "wb") as fh:
+            fh.write(data)
+
+    def run_tool(self, script, *args):
+        here = os.path.dirname(os.path.abspath(__file__))
+        return subprocess.run([sys.executable, os.path.join(here, script), *args], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+
+    def test_inspect_lists_the_actions_and_the_name_it_installs_as(self):
+        done = self.run_tool("inspect_shortcut.py", self.signed)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("water plant 25", done.stdout)
+        self.assertIn("Water Plants (from the file name)", done.stdout)
+
+    def test_lint_checks_the_content(self):
+        workflow = sample_workflow(1)
+        workflow["WFWorkflowActions"][0]["WFWorkflowActionParameters"]["UUID"] = "not-a-uuid"
+        self.write(self.signed, container([stored(archive(plistlib.dumps(workflow)))]))
+        done = self.run_tool("validate_shortcut.py", self.signed)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("E_BAD_UUID", done.stdout)
+
+    def test_extract_writes_an_editable_unsigned_copy(self):
+        copy = self.path("Water Plants.unsigned.shortcut")
+        done = self.run_tool("inspect_shortcut.py", self.signed, "--extract", copy)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        with open(copy, "rb") as fh:
+            data = fh.read()
+        self.assertTrue(data.startswith(b"<?xml"))
+        self.assertEqual(plistlib.loads(data), sample_workflow(6))
+
+    def test_extract_keeps_an_existing_file(self):
+        copy = self.path("mine.shortcut")
+        self.write(copy, b"keep me")
+        done = self.run_tool("inspect_shortcut.py", self.signed, "--extract", copy)
+        self.assertEqual(done.returncode, 1)
+        with open(copy, "rb") as fh:
+            self.assertEqual(fh.read(), b"keep me")
+
+    def test_unreadable_files_get_one_plain_sentence(self):
+        junk, damaged = self.path("junk.shortcut"), self.path("damaged.shortcut")
+        self.write(junk, b"hello")
+        self.write(damaged, container([unpack(LZVN_SAMPLE)])[:-40])
+        for path, words in ((junk, "not a .shortcut file"), (damaged, "damaged"),
+                            (self.path("missing.shortcut"), "not found")):
+            for script in ("inspect_shortcut.py", "validate_shortcut.py"):
+                with self.subTest(path=path, script=script):
+                    done = self.run_tool(script, path)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn(words, done.stdout)
+                    self.assertNotIn("Traceback", done.stdout)
 
 
 if __name__ == "__main__":

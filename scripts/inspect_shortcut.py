@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""inspect_shortcut.py — dump an unsigned .shortcut/.plist as a readable action list.
+"""inspect_shortcut.py — show what a .shortcut file does, signed or unsigned.
 
 Usage:
-    py inspect_shortcut.py file.shortcut
-    py inspect_shortcut.py file.shortcut --json     # raw plist as JSON
+    python inspect_shortcut.py file.shortcut                       # readable action list
+    python inspect_shortcut.py file.shortcut --json                # raw plist as JSON
+    python inspect_shortcut.py file.shortcut --extract copy.shortcut   # editable unsigned copy (XML plist)
 
 Token strings are rendered with <Name> placeholders where variables/outputs are attached.
 """
@@ -11,12 +12,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import plistlib
 import re
 import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shortcut_lib import utf16_len  # noqa: E402
+from shortcut_lib import installed_name  # noqa: E402
 from validate_shortcut import load_any  # noqa: E402
 
 try:  # keep emoji/UTF-8 printable on legacy Windows consoles (cp1252)
@@ -80,14 +82,25 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("file")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--extract", metavar="FILE", help="write an unsigned copy as an XML plist, ready to edit")
     args = ap.parse_args()
     plist = load_any(args.file)
+
+    if args.extract:
+        try:
+            with open(args.extract, "xb") as fh:
+                plistlib.dump(plist, fh, fmt=plistlib.FMT_XML)
+        except FileExistsError:
+            sys.exit("%s already exists. Choose a new file name." % args.extract)
+        print("wrote %s (unsigned; lint and sign it again after editing)" % args.extract)
+        return
 
     if args.json:
         print(json.dumps(plist, indent=2, default=str))
         return
 
-    print("name:            %s" % plist.get("WFWorkflowName"))
+    print("name:            %s" % (plist.get("WFWorkflowName")
+                                    or "%s (from the file name)" % installed_name(args.file)))
     print("client version:  %s (min %s / %s)" % (
         plist.get("WFWorkflowClientVersion"),
         plist.get("WFWorkflowMinimumClientVersion"),

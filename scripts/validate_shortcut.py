@@ -21,12 +21,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import plistlib
 import re
 import sys
+from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shortcut_lib import A, PLACEHOLDER, utf16_len  # noqa: E402
+from shortcut_lib import A, PLACEHOLDER, load_shortcut  # noqa: E402
+from signed_file import SignedFileError  # noqa: E402
 
 try:  # keep UTF-8 printable on legacy Windows consoles (cp1252)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -522,20 +523,15 @@ def validate(plist, target="ios", min_os=26):
 
 
 def load_any(path):
-    """Load an unsigned .shortcut/.plist; exits with guidance on signed AEA1 files."""
-    with open(path, "rb") as fh:
-        head = fh.read(8)
-    if head[:4] == b"AEA1":
-        sys.exit(
-            "This is a SIGNED Apple Encrypted Archive (magic AEA1). The payload is encrypted; "
-            "you cannot read it directly. Get the unsigned plist via one of:\n"
-            "  - Mac: open it in Shortcuts.app, or read ZDATA from ~/Library/Shortcuts/Shortcuts.sqlite\n"
-            "  - iCloud share link: the API field fields.shortcut.value.downloadURL serves the unsigned plist\n"
-            "  - or rebuild from a spec with scripts/build_shortcut.py\n"
-            "See references/file-format.md -> 'Getting the unsigned plist out of a signed file'."
-        )
-    with open(path, "rb") as fh:
-        return plistlib.load(fh)
+    """Load a signed or unsigned shortcut for a command, or exit with one plain sentence."""
+    try:
+        return load_shortcut(path)
+    except FileNotFoundError:
+        sys.exit("File not found: %s" % path)
+    except SignedFileError as exc:
+        sys.exit("%s: %s" % (path, exc))
+    except (OSError, ValueError, ExpatError) as exc:
+        sys.exit("%s is not a .shortcut file that can be read (%s)." % (path, type(exc).__name__))
 
 
 def format_human(findings: Findings, path, target, min_os):
