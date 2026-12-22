@@ -76,6 +76,14 @@ class Skill(unittest.TestCase):
         self.assertLess(len(self.text.encode("utf-8")), 24000, "some agents cut the file there")
         self.assertLess(self.text.count("\n"), 500)
 
+    def test_codex_shows_its_name_a_sentence_and_an_icon(self):
+        fields = dict(re.findall(r'^  (\w+): "(.+)"$', read(IN_SKILL + "agents/openai.yaml"), re.M))
+        self.assertEqual(fields["display_name"], "iOS Shortcuts")
+        self.assertIn(len(fields["short_description"]), range(25, 65))
+        self.assertIn("$ios-shortcuts", fields["default_prompt"])
+        for icon in ("icon_small", "icon_large"):
+            self.assertTrue(os.path.isfile(os.path.join(SKILL, fields[icon])), fields[icon])
+
     def test_table_lists_every_verb_with_its_fields(self):
         rows = re.findall(r"^\| `(\w+)` \| *(.*?) *\| .+ \|$", self.body.split("|---|---|---|")[1], re.M)
         listed = {verb: set(re.findall(r"`(\w+)`", takes)) for verb, takes in rows}

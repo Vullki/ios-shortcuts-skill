@@ -31,8 +31,7 @@ signed with a key in it, tell the person to replace that key.
 **The name.** The iPhone takes the name from the file: `Say Hello.shortcut` becomes "Say Hello". Keep the file
 name when you move, upload or send it.
 
-**The certificate** lasts about 13 months. Shortcuts that are installed keep working; sign a file again before
-sharing it when it is older than a year.
+**The certificate** lasts about 13 months. Sign a file again before sharing one that is older than a year.
 
 **Only for people I know.** `--mode people-who-know-me` needs a Mac. The file opens only for people who have
 the signer in their contacts, it holds the signer's contact details, and the receiver has to turn on
@@ -124,7 +123,7 @@ Wi-Fi, Bluetooth, Apple Watch workout, NFC, app, airplane mode, Do Not Disturb, 
 charger, sound recognition.
 
 Build it for a locked iPhone with nobody looking: no questions, menus or alerts, no opening of apps, and a
-notification at the end. Make a second run harmless, because a trigger can fire twice.
+notification at the end. Make a second run harmless, because the same trigger can come again.
 
 ## Permissions
 
