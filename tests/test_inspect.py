@@ -44,7 +44,7 @@ class Inspect(unittest.TestCase):
             {"do": "endif", "as": "result"}), [
                 "  0. Get Clipboard (getclipboard) -> clip",
                 "  1. If (conditional)",
-                "       WFInput = <clip>",
+                "       WFInput = <clip as String>",
                 "       WFCondition = 99 (contains)",
                 "       WFConditionalActionString = 'cat 🐈'",
                 "  2.   Show Content (showresult)",

@@ -576,7 +576,21 @@ class ShortcutBuilder:
         if code == 1002:  # seen on an iPhone: "Please choose a value for each parameter in this action"
             raise SpecError('"is today" stops the shortcut on newer iOS versions. Write both dates as text with two Format Date '
                             'actions (is.workflow.actions.format.date, yyyy-MM-dd), one of them for {now}, and compare the texts with "is".')
-        return self._open(IF, {"WFInput": input, "WFCondition": code, **self._comparison(code, compare)}, group)
+        comparison = self._comparison(code, compare)
+        return self._open(IF, {"WFInput": self._as_kind(input, comparison), "WFCondition": code, **comparison}, group)
+
+    def _as_kind(self, value, comparison):
+        """The input of an If, marked as the kind of value it is compared with, like the app does.
+
+        Without the mark an iPhone does not know how to compare a dictionary value or a downloaded page, and stops with
+        "Please choose a value for each parameter in this action".
+        """
+        kind = ("WFStringContentItem" if "WFConditionalActionString" in comparison else
+                "WFNumberContentItem" if "WFNumberValue" in comparison else None)
+        field = self._input(value) if kind and isinstance(value, (str, int, float)) else None
+        if not field:
+            return value
+        return attachment({**field["Value"], "Aggrandizements": [{"Type": "WFCoercionVariableAggrandizement", "CoercionItemClass": kind}]})
 
     def _comparison(self, code, compare):
         if compare is None:

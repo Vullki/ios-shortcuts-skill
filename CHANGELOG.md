@@ -21,7 +21,7 @@ you say to a shortcut on your iPhone.
 - **Questions while installing** (`importQuestion`), so that phone numbers, addresses and keys stay on the iPhone.
 - **More that a spec can say**: conditions in words, `headers`, `json` and `form` for web requests, WhatsApp messages,
   the conditions of Find actions, the current time as `{now}`, and icons by name.
-- **A self-test for your iPhone**: 35 checks of almost every command, with a report at the end.
+- **A self-test for your iPhone**: 37 checks of almost every command, with a report at the end.
 - **New examples**: save a link from the Share Sheet, write a WhatsApp message, look something up on Wikipedia, send a
   note to your own web service.
 - **A way to tell us**: [feedback without an account](https://vullki.com/feedback/?tool=ios-shortcuts-skill&v=2.0.0).
@@ -31,7 +31,8 @@ you say to a shortcut on your iPhone.
 - **The checker was tuned on 861 real shortcuts.** Version 1 reported errors in 366 of them. Now it is 35, and those
   are real: actions that only a Mac has, and results that no longer exist.
 - **The builder writes every field the way the app does.** Version 1 wrote some in a shape that the iPhone drops, such as
-  waiting times, and the default answers of number, link and date questions. It also closes blocks by itself, and says in
+  waiting times, and the default answers of number, link and date questions. An If can now compare values from the web
+  and from dictionaries. It also closes blocks by itself, and says in
   one sentence what to change in a spec.
 - **The guides are new**: signing, every way onto the iPhone, automations, permissions, what to do when an agent has no
   internet, and a table of symptoms and causes.

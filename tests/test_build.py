@@ -398,6 +398,15 @@ class Blocks(BuildCase):
         clip, check = self.actions(CLIP, self.IF)
         self.assertEqual(check[1]["WFInput"], {"Type": "Variable", "Variable": att(self.output(clip, "clip"))})
 
+    def test_the_input_of_an_if_is_marked_as_what_it_is_compared_with(self):
+        def kind(**step):
+            return self.last(CLIP, dict(self.IF, **step))["WFInput"]["Variable"]["Value"].get("Aggrandizements")
+        for step, name in (({"condition": "contains", "compare": "x"}, "String"), ({"condition": "is", "compare": "x"}, "String"),
+                           ({"condition": "is", "compare": 3}, "Number"), ({"condition": "is greater than", "compare": "{clip}"}, "Number")):
+            with self.subTest(step=step):
+                self.assertEqual(kind(**step), [{"Type": "WFCoercionVariableAggrandizement", "CoercionItemClass": "WF%sContentItem" % name}])
+        self.assertIsNone(kind())  # "has any value" works with everything
+
     def test_loops(self):
         steps = self.actions(CLIP, {"do": "repeateach", "input": "{clip}", "as": "line"},
                              {"do": "repeat", "count": "2", "as": "round"},
