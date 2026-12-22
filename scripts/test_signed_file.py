@@ -119,9 +119,10 @@ def archive(plist_bytes, name="Shortcut.wflow"):
     return out
 
 
-def container(segments, segment_size=1 << 20, per_cluster=256, profile=0, compression=b"e", raw_size=None):
+def container(segments, segment_size=1 << 20, per_cluster=256, profile=0, compression=b"e", raw_size=None,
+              certificate=b"test certificate"):
     """A signed container around (raw size, SHA-256 of the raw bytes, stored bytes) segments."""
-    auth = plistlib.dumps({"SigningCertificateChain": [b"test certificate"]}, fmt=plistlib.FMT_BINARY)
+    auth = plistlib.dumps({"SigningCertificateChain": [certificate]}, fmt=plistlib.FMT_BINARY)
     clusters = b""
     for start in range(0, len(segments), per_cluster):
         group = segments[start:start + per_cluster]

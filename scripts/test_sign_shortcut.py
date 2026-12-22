@@ -22,11 +22,13 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from apple_actions import ACTIONS
 import sign_shortcut as sign
 from signed_file import read_signed_plist
 from test_signed_file import archive, container, stored
 
 UNREADABLE = b"AEA1" + b"\x05" * 400
+OS27_ACTION = next(ident for ident, action in ACTIONS.items() if action.get("os") == 27 and not action.get("needs"))
 
 
 def workflow(text="Hello", **extra):
@@ -43,11 +45,15 @@ def workflow(text="Hello", **extra):
     }, **extra)
 
 
+LINK_ID = b"0123456789abcdef0123456789abcdef"
+
+
 def signed_copy(plist):
-    """What Apple's signer returns: same actions, no name, its own version number."""
+    """What Apple's signer returns: same actions, no name, its own version number, and a certificate for the iCloud copy."""
     inside = {key: value for key, value in plist.items() if key != "WFWorkflowName"}
     inside.update(WFWorkflowClientVersion="5037", WFQuickActionSurfaces=[])
-    return container([stored(archive(plistlib.dumps(inside, fmt=plistlib.FMT_BINARY)))])
+    return container([stored(archive(plistlib.dumps(inside, fmt=plistlib.FMT_BINARY)))],
+                     certificate=b"\x06\x03\x55\x04\x03\x0c\x05Apple\x06\x03\x55\x04\x03\x0c\x20" + LINK_ID)
 
 
 class Answer:
@@ -162,6 +168,10 @@ class AsksBeforeUploading(SigningCase):
         self.assertEqual(exit_code, 3)
         self.assertEqual(other.received, [])
 
+    def test_the_person_learns_that_apple_keeps_a_copy(self):
+        _, text = self.run_tool("--backend", "hosted")
+        self.assertRegex(text, "Apple.*iCloud")
+
     def test_a_permission_that_no_longer_fits_is_explained(self):
         _, text = self.run_tool("--backend", "hosted", "--accept-upload", "00000000")
         self.assertIn("00000000 does not match", text)
@@ -190,6 +200,11 @@ class SignsWithTheService(SigningCase):
         self.assertEqual(read_signed_plist(self.output.read_bytes())["WFWorkflowActions"], workflow()["WFWorkflowActions"])
         self.assertIn('"Say Hello"', text)
 
+    def test_prints_the_icloud_link_and_the_name_it_installs_under(self):
+        _, text = self.sign_hosted()
+        self.assertIn("https://www.icloud.com/shortcuts/" + LINK_ID.decode(), text)
+        self.assertIn('"input"', text)
+
     def test_other_file_names_go_to_a_signed_folder(self):
         self.source = self.folder / "Plain.shortcut"
         self.write(workflow())
@@ -212,6 +227,13 @@ class SignsWithTheService(SigningCase):
         code, text = self.sign_hosted()
         self.assertEqual(code, 0, text)
         self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [2, 2])
+
+    def test_a_gateway_that_fails_for_a_moment_is_retried(self):
+        for status in (502, 504):
+            with self.subTest(status=status):
+                self.service.answers = [Answer(b"error code: %d" % status, status, "text/plain")]
+                code, text = self.sign_hosted("--force")
+                self.assertEqual(code, 0, text)
 
 
 class RefusesWrongResults(SigningCase):
@@ -255,9 +277,11 @@ class RefusesWrongResults(SigningCase):
         self.refused(Answer(signed_copy(workflow("Changed"))), words=["different shortcut"], args=["--allow-unverified"])
 
     def test_the_service_explains_its_error(self):
-        text = self.refused(Answer.error(422, "unsupported_minimum_client_version", "Needs a newer Shortcuts."))
-        self.assertIn("unsupported_minimum_client_version", text)
-        self.assertIn("Needs a newer Shortcuts.", text)
+        self.refused(Answer.error(422, "invalid_workflow", "It has no actions."), words=["invalid_workflow", "It has no actions."])
+
+    def test_a_version_above_the_limit_of_the_service_has_a_way_out(self):
+        self.refused(Answer.error(422, "unsupported_minimum_client_version", "Needs a newer Shortcuts."),
+                     words=["Needs a newer Shortcuts.", "--server \"%s?compatibility=true\"" % self.service.url])
 
     def test_a_service_that_stays_busy(self):
         busy = Answer.error(503, "signing_queue_full", "Try again shortly.")
@@ -317,6 +341,20 @@ class StopsBeforeUploading(SigningCase):
         self.write(broken)
         self.stopped(words=["E_BAD_UUID"])
 
+    def test_errors_can_be_accepted_for_a_shortcut_that_already_works(self):
+        broken = workflow()
+        broken["WFWorkflowActions"][0]["WFWorkflowActionParameters"]["UUID"] = "nope"
+        self.write(broken)
+        self.stopped(words=["--allow-errors"])
+        self.assertEqual(self.sign_hosted("--allow-errors")[0], 0)
+
+    def test_the_oldest_ios_only_counts_when_it_is_named(self):
+        new = workflow()
+        new["WFWorkflowActions"][0]["WFWorkflowActionIdentifier"] = OS27_ACTION
+        self.write(new)
+        self.approval()
+        self.stopped("--min-os", "26", words=["E_OS27_ACTION"])
+
     def test_file_is_already_signed(self):
         self.source.write_bytes(signed_copy(workflow()))
         self.stopped(words=["already signed"])
@@ -369,11 +407,14 @@ class ChoosesTheSigner(SigningCase):
                 self.assertEqual(code, 3)
                 tool.assert_not_called()
 
-    def test_a_mac_signs_by_itself_and_uploads_nothing(self):
-        code, text, _ = self.with_platform("darwin", native=lambda data, mode: signed_copy(plistlib.loads(data)))
+    def test_a_mac_signs_by_itself_without_the_service(self):
+        code, text, _ = self.with_platform("darwin", native=lambda data, mode, name: signed_copy(plistlib.loads(data)))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.service.received, [])
         self.assertTrue(self.output.exists())
+        self.assertIn("https://www.icloud.com/shortcuts/" + LINK_ID.decode(), text)
+        self.assertRegex(text, "Apple.*iCloud")
+        self.assertNotIn('"input"', text)
 
     def test_a_mac_without_icloud_sign_in_asks_for_the_service(self):
         code, text, _ = self.with_platform("darwin", native=sign.MacNotReady("sign in to iCloud first"))
@@ -409,11 +450,15 @@ class AppleTool(unittest.TestCase):
 
         with patch.object(sign.sys, "platform", "darwin"), patch.object(sign.shutil, "which", return_value=tool), \
                 patch.object(sign.subprocess, "run", stand_in):
-            return sign.native_sign(b"plist", "people-who-know-me")
+            return sign.native_sign(b"plist", "people-who-know-me", "Say Hello")
 
     def test_returns_the_signed_file(self):
         self.assertEqual(self.native(result=b"AEA1 signed"), b"AEA1 signed")
         self.assertEqual(self.command[1:4], ["sign", "--mode", "people-who-know-me"])
+
+    def test_the_icloud_copy_gets_the_name_of_the_shortcut(self):
+        self.native(result=b"AEA1 signed")
+        self.assertEqual(Path(self.command[self.command.index("--input") + 1]).name, "Say Hello.shortcut")
 
     def test_no_icloud_sign_in(self):
         for said in ("Error: In order to do this, you must be signed into iCloud.", "You are not signed in to iCloud."):

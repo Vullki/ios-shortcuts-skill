@@ -2,11 +2,12 @@
 
     python sign_shortcut.py "Say Hello.unsigned.shortcut"
 
-On a Mac that is signed in to iCloud, Apple's own tool signs the file and nothing
-leaves the computer. Everywhere else a free web service signs it (Shortcuty by
-default, or another one with --server). That upload needs the person's approval:
-the first run uploads nothing, shows what would be sent, and prints the code that
-the second run needs.
+A Mac that is signed in to iCloud signs with Apple's own tool. Everywhere else a
+free web service does it (Shortcuty by default, or another one with --server).
+That upload needs the person's approval: the first run uploads nothing, shows what
+would be sent, and prints the code that the second run needs.
+
+Either way Apple keeps a copy on iCloud. Its link installs the shortcut too.
 
 Exit codes: 0 signed, 1 not signed, 3 waiting for approval.
 """
@@ -33,7 +34,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from private_data import find_private_data  # noqa: E402
 from shortcut_lib import ShortcutFileError, installed_name, load_shortcut  # noqa: E402
-from signed_file import MAGIC, SignedFileError, read_signed_plist  # noqa: E402
+from signed_file import MAGIC, SignedFileError, icloud_link, read_signed_plist  # noqa: E402
 from validate_shortcut import validate  # noqa: E402
 
 SERVER = "https://sign.shortcuty.app/api/v1/sign"
@@ -42,7 +43,7 @@ MAX_UPLOAD = 25 * 1024 * 1024
 MAX_DOWNLOAD = 64 * 1024 * 1024
 TIMEOUT = 180
 ATTEMPTS = 3
-RETRY_ON = (403, 429, 503)     # its firewall sometimes refuses a program at first; the other two mean "busy"
+RETRY_ON = (403, 429, 502, 503, 504)   # its firewall sometimes refuses a program at first; the others mean "busy"
 
 # What decides how a shortcut behaves. Signing must return all of it unchanged.
 BEHAVIOUR = ("WFWorkflowActions", "WFWorkflowImportQuestions", "WFWorkflowTypes", "WFWorkflowNoInputBehavior",
@@ -72,7 +73,9 @@ def main(argv=None):
     parser.add_argument("--mode", choices=["anyone", "people-who-know-me"], default="anyone",
                         help="who can install it; people-who-know-me needs a Mac")
     parser.add_argument("--target", choices=["ios", "macos", "both"], default="ios", help="platform for the lint")
-    parser.add_argument("--min-os", type=int, default=26, help="oldest OS version for the lint")
+    parser.add_argument("--min-os", type=int, help="oldest OS version the shortcut has to run on, for the lint")
+    parser.add_argument("--allow-errors", action="store_true",
+                        help="sign although the lint finds errors, for a shortcut that already works on an iPhone")
     parser.add_argument("--force", action="store_true", help="replace the output file if it exists")
     parser.add_argument("--allow-unverified", action="store_true",
                         help="keep a signed file that cannot be opened here to compare it with the original")
@@ -90,15 +93,16 @@ def run(args):
         if file.read(len(MAGIC)) == MAGIC:
             raise SignError("%s is already signed. To change it, write an editable copy first: "
                             "inspect_shortcut.py FILE --extract COPY" % args.source.name)
-    check_lint(plist, args.target, args.min_os)
+    check_lint(plist, args.target, args.min_os, args.allow_errors)
     output = args.output or default_output(args.source)
     check_output(args.source, output, args.force)
+    name = installed_name(output)
     data = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
 
-    signed, how = None, "by this Mac; nothing was uploaded"
+    signed, how, copy = None, "by this Mac", "Apple keeps a copy on iCloud"
     if args.backend == "native" or args.backend == "auto" and sys.platform == "darwin":
         try:
-            signed = native_sign(data, args.mode)
+            signed = native_sign(data, args.mode, name)
         except MacNotReady as exc:
             if args.backend == "native":
                 raise
@@ -111,7 +115,7 @@ def run(args):
             raise SignError("This shortcut is too large for the web service (%d MB at most)." % (MAX_UPLOAD >> 20))
         code = approval_code(args.server, data)
         if args.accept_upload != code:
-            ask_first(plist, installed_name(output), len(data), host, code, args.accept_upload)
+            ask_first(plist, name, len(data), host, code, args.accept_upload)
             return 3
         try:
             signed = hosted_sign(args.server, host, data)
@@ -121,23 +125,26 @@ def run(args):
             raise SignError("%s\nThe same service also signs in any browser, on a computer or on the iPhone:\n"
                             "  open %s, choose %s,\n  and save the signed file as %s"
                             % (exc, WEB_PAGE, args.source, output.name)) from None
-        how = "by %s" % host
-        how += check_result(plist, signed, args.allow_unverified)
+        how = "by %s%s" % (host, check_result(plist, signed, args.allow_unverified))
+        copy = 'the service calls it "input" there, so rename it after installing it this way'
 
     save(output, signed, args.force)
-    print('Signed %s.\nFile: %s\nName on the iPhone: "%s" (taken from the file name)'
-          % (how, output, installed_name(output)))
+    print('Signed %s.\nFile: %s\nName on the iPhone: "%s" (taken from the file name)' % (how, output, name))
+    link = icloud_link(signed)
+    if link:
+        print("Installs it too: %s\n  (%s; anyone with the link or the file can read it)" % (link, copy))
     return 0
 
 
 # ------------------------------------------------------- before signing ----
 
-def check_lint(plist, target, min_os):
+def check_lint(plist, target, min_os, allow_errors):
     for platform in ("ios", "macos") if target == "both" else (target,):
-        errors = validate(plist, platform, min_os).by("error")
+        errors = [error for error in validate(plist, platform, min_os).by("error")
+                  if not allow_errors or error["code"] in ("E_ROOT", "E_NO_ACTIONS")]
         if errors:
-            raise SignError("Fix these lint errors first:\n" + "\n".join(
-                "  [%s] %s" % (error["code"], error["message"]) for error in errors))
+            raise SignError("Fix these lint errors first:\n%s\nIf this shortcut already works on an iPhone, add --allow-errors."
+                            % "\n".join("  [%s] %s" % (error["code"], error["message"]) for error in errors))
 
 
 def default_output(source):
@@ -187,6 +194,7 @@ def ask_first(plist, name, size, host, code, previous):
         print("  The code %s does not match: the shortcut or the service changed since it was shown.\n" % previous)
     print("  Shortcut: %s (%d action%s, %.1f KB)" % (name, count, "" if count == 1 else "s", size / 1024))
     print("  Goes to:  %s, which receives everything in it" % host)
+    print("  Stays at: Apple's iCloud, where anyone with the signed file or its link can read it")
     found = find_private_data(plist)
     if found:
         print("  Looks private (shortened here, sent in full):")
@@ -202,7 +210,7 @@ def ask_first(plist, name, size, host, code, previous):
 
 # -------------------------------------------------------------- signing ----
 
-def native_sign(data, mode):
+def native_sign(data, mode, name):
     """Sign with Apple's own tool. Raises MacNotReady when the Mac has no tool or no iCloud sign-in."""
     if sys.platform != "darwin":
         raise SignError("Apple's signing tool only exists on a Mac. Use --backend hosted here.")
@@ -210,7 +218,8 @@ def native_sign(data, mode):
     if not tool:
         raise MacNotReady("This Mac has no shortcuts command (it needs macOS 12 or newer).")
     with tempfile.TemporaryDirectory() as folder:
-        source, output = Path(folder, "in.shortcut"), Path(folder, "out.shortcut")
+        source, output = Path(folder, name + ".shortcut"), Path(folder, "signed", name + ".shortcut")
+        output.parent.mkdir()
         source.write_bytes(data)
         try:
             done = subprocess.run([tool, "sign", "--mode", mode, "--input", str(source), "--output", str(output)],
@@ -248,7 +257,10 @@ def hosted_sign(server, host, data):
                     wait = exc.headers.get("Retry-After", "")
                     time.sleep(min(int(wait), 30) if wait.isdecimal() else 2 * attempt)
                     continue
-                raise SignError("%s answered: %s" % (host, service_error(exc))) from None
+                said = service_error(exc)
+                if "unsupported_minimum_client_version" in said:
+                    said += '\nTo have the service lower that version, use --server "%s?compatibility=true"' % server
+                raise SignError("%s answered: %s" % (host, said)) from None
         except (URLError, HTTPException, OSError) as exc:
             raise SignError("This computer could not reach %s (%s)." % (host, getattr(exc, "reason", exc))) from None
     if not signed.startswith(MAGIC):

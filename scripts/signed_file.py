@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import plistlib
+import re
 import struct
 from xml.parsers.expat import ExpatError
 
@@ -29,6 +30,9 @@ LENGTH_BITS = (0,) * 16 + (2, 3, 5, 8)
 MATCH_BITS = (0,) * 16 + (3, 5, 8, 11)
 DISTANCE_BITS = tuple(i // 4 for i in range(64))
 LITERAL_BITS = (0,) * 256
+
+# The owner's name in the certificate that signs for anyone: the number of the copy that Apple keeps on iCloud.
+ICLOUD_COPY = re.compile(rb"\x06\x03\x55\x04\x03\x0c\x20([0-9a-f]{32})")
 
 
 class SignedFileError(ValueError):
@@ -55,6 +59,16 @@ def read_signed(data):
         return _find_shortcut(_unpack_container(data))
     except (IndexError, struct.error, UnicodeDecodeError):
         raise _damaged() from None
+
+
+def icloud_link(data):
+    """The iCloud link of a file that was signed for anyone, or None. It opens the copy that Apple keeps."""
+    try:
+        size = struct.unpack_from("<I", data, 8)[0]
+        found = ICLOUD_COPY.search(plistlib.loads(data[12:12 + size])["SigningCertificateChain"][0])
+    except (struct.error, ValueError, ExpatError, KeyError, IndexError, TypeError):
+        return None
+    return "https://www.icloud.com/shortcuts/%s" % found.group(1).decode() if found else None
 
 
 # ---------------------------------------------------------------- container ----
