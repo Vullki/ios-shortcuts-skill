@@ -1,23 +1,20 @@
 #!/usr/bin/env python3
-"""build_shortcut.py — compile a JSON spec into an unsigned .shortcut (plist) file.
+"""build_shortcut.py — turn a JSON spec into an unsigned shortcut file.
 
-Usage:
-    py build_shortcut.py spec.json                    # writes "<Name>.shortcut" (binary plist)
-    py build_shortcut.py spec.json -o out.shortcut
-    py build_shortcut.py spec.json --xml              # XML plist (nice for diff/review; `shortcuts sign` accepts it)
-    py build_shortcut.py spec.json --stdout           # print the plist as JSON
+    python build_shortcut.py spec.json                 # writes "<name>.unsigned.shortcut"
+    python build_shortcut.py spec.json -o out.unsigned.shortcut
+    python build_shortcut.py spec.json --target both   # has to run on iPhone and on Mac
 
-Spec format: see assets/spec.schema.json and assets/example-hello.json.
-The output is validated automatically with validate_shortcut.py rules; the build
-fails (exit 1) if validation reports errors.
+SKILL.md shows how to write a spec and assets/spec.schema.json lists every key.
+validate_shortcut.py checks the result; when it finds an error, nothing is written.
+Sign the file afterwards with sign_shortcut.py, because an iPhone only opens signed ones.
 
-Text fields support {name} placeholders that reference an earlier action's "as"
-name, plus {input} for Shortcut Input. Input fields accept "{name}", "$input"
-(or "{input}"), "$var:Name", or a raw plist dict.
+Exit codes: 0 written, 1 nothing written.
 """
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import plistlib
@@ -26,163 +23,190 @@ import sys
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shortcut_lib import ShortcutBuilder, set_uuid_seed  # noqa: E402
-import validate_shortcut  # noqa: E402
+from apple_actions import ACTIONS  # noqa: E402
+from shortcut_lib import A, COUNT, IF, MENU, ShortcutBuilder, SpecError, set_uuid_seed  # noqa: E402
+from validate_shortcut import describe, validate  # noqa: E402
 
 try:  # keep UTF-8 printable on legacy Windows consoles (cp1252)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
-
-def safe_filename(name: str) -> str:
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip() or "shortcut"
+# --- what each "do" of a spec writes -----------------------------------------
 
 
-def _resolve_params(value, builder):
-    """Resolve {name} placeholders inside raw parameter values against earlier
-    action outputs: strings with placeholders become token strings, and any
-    nested dict/list is walked so raw actions get the same wiring as typed ones."""
-    return builder._resolve(value)
+def verb(action, keys, output=None, **left_out):
+    """A verb that writes one action.
+
+    keys maps the keys of the spec to the fields of the action, output names the result when the spec has
+    no "as", and left_out holds what a key means when the spec leaves it out.
+    """
+    needed = [key for key, field in keys.items() if field in ACTIONS[A + action].get("needs", ()) and key not in left_out]
+
+    def add(b, step):
+        for key in needed:
+            step[key]  # a missing one raises KeyError, which build() words
+        values = {**left_out, **step}
+        b.raw(A + action, {field: values.get(key) for key, field in keys.items()}, step.get("as", output))
+    return set(keys), add
 
 
-def build(spec: dict) -> ShortcutBuilder:
-    b = ShortcutBuilder(
-        name=spec["name"],
-        client_version=spec.get("clientVersion", "2700.0.4"),
-        minimum_client_version=spec.get("minimumClientVersion", 900),
-        icon=spec.get("icon"),
-        types=spec.get("types"),
-        input_classes=spec.get("inputClasses"),
-        output_classes=spec.get("outputClasses"),
-        has_output_fallback=spec.get("hasOutputFallback", False),
-        has_input_variables=spec.get("hasInputVariables", False),
-    )
-    for s in spec.get("actions", []):
-        do = s["do"]
-        if do == "raw":
-            b.raw(s["identifier"], _resolve_params(s.get("parameters"), b), s.get("as"))
-        elif do == "text":
-            b.text(s["text"], s.get("as"))
-        elif do == "comment":
-            b.comment(s["text"])
-        elif do == "show":
-            b.show(s["text"], s.get("as"))
-        elif do == "alert":
-            b.alert(s.get("title", ""), s["message"])
-        elif do == "notify":
-            b.notify(s["body"], s.get("title"), s.get("sound", True))
-        elif do == "ask":
-            b.ask(s["prompt"], s.get("inputType", "Text"), s.get("as"))
-        elif do == "setvar":
-            b.set_variable(s["name"], s.get("input"))
-        elif do == "getvar":
-            b.get_variable(s["name"], s.get("as"))
-        elif do == "url":
-            b.url(s["url"], s.get("as"))
-        elif do == "openurl":
-            b.open_url(s["url"])
-        elif do == "download":
-            b.download(s["url"], s.get("method", "GET"), s.get("as"), s.get("extra"))
-        elif do == "quicklook":
-            b.quicklook()
-        elif do == "wait":
-            b.wait(s.get("seconds", 1))
-        elif do == "getdict":
-            b.get_dict_value(s["key"], s.get("input"), s.get("as"))
-        elif do == "getclipboard":
-            b.get_clipboard(s.get("as") or "Clipboard")
-        elif do == "setclipboard":
-            b.set_clipboard(s.get("input"))
-        elif do == "detectlinks":
-            b.detect_links(s.get("input") or "{input}", s.get("as") or "URLs")
-        elif do == "firstitem":
-            b.get_first_item(s.get("input") or "{input}", s.get("as") or "First Item")
-        elif do == "changecase":
-            b.change_case(s.get("input") or "{input}", s.get("case", "lowercase"), s.get("as"))
-        elif do == "replace":
-            b.replace_text(
-                s.get("input") or "{input}",
-                s["find"],
-                s.get("replace", ""),
-                s.get("caseSensitive", False),
-                s.get("regex", False),
-                s.get("as"),
-            )
-        elif do == "calculate":
-            op = s.get("operation")
-            op = {"+": None, "*": "×", "/": "÷", "-": "-"}.get(op, op)
-            b.calculate(op, s["operand"], s.get("input") or "{input}", s.get("as"))
-        elif do == "sendmessage":
-            b.send_message(s["content"], s["recipients"], s.get("showWhenRun", False), s.get("as"))
-        elif do == "if":
-            b.if_begin(s.get("input"), s.get("condition", 100), s.get("compare"), s.get("group"))
-        elif do == "else":
-            b.otherwise(s["group"])
-        elif do == "endif":
-            b.if_end(s["group"])
-        elif do == "menu":
-            b.menu_begin(s["items"], s.get("group"))
-        elif do == "case":
-            b.menu_case(s["title"], s["group"])
-        elif do == "endmenu":
-            b.menu_end(s["group"])
-        elif do == "repeat":
-            b.repeat_count_begin(s.get("count", 1), s.get("group"))
-        elif do == "repeateach":
-            b.repeat_each_begin(s.get("group"))
-        elif do == "endblock":
-            b.control_end(s["identifier"], s["group"])
-        else:
-            raise ValueError("unknown action type %r in spec" % do)
+def add_text(b, step):
+    text = step.get("text", "")
+    b.raw(A + "gettext", {"WFTextActionText": text}, step.get("as"))
+    if "importQuestion" in step:
+        b.import_questions.append({"ActionIndex": len(b.actions) - 1, "Category": "Parameter", "ParameterKey": "WFTextActionText",
+                                   "Text": step["importQuestion"], "DefaultValue": text})
+
+
+def add_download(b, step):
+    bodies = {"json": ("JSON", "WFJSONValues"), "form": ("Form", "WFFormValues"), "body": ("File", "WFRequestVariable")}
+    given = [key for key in bodies if key in step]
+    if len(given) > 1:
+        raise SpecError('a request has one body. Keep one of "%s".' % '", "'.join(given))
+    fields = {"WFURL": step["url"], "WFHTTPMethod": step.get("method", "POST" if given else "GET")}
+    if "headers" in step:
+        fields.update(ShowHeaders=True, WFHTTPHeaders=step["headers"])
+    for key in given:
+        fields.update({"WFHTTPBodyType": bodies[key][0], bodies[key][1]: step[key]})
+    b.raw(A + "downloadurl", {**fields, **step.get("extra", {})}, step.get("as"))
+
+
+def add_calculate(b, step):
+    sign = step.get("operation", "+")
+    b.raw(A + "math", {"WFInput": step.get("input", "$input"), "WFMathOperation": {"*": "×", "/": "÷"}.get(sign, sign),
+                       "WFMathOperand": step["operand"]}, step.get("as"))
+
+
+# "do" -> (the keys it takes besides "do" and "as", the function that writes it)
+VERBS = {
+    "raw": ({"identifier", "parameters"}, lambda b, s: b.raw(s["identifier"], s.get("parameters"), s.get("as"))),
+    "text": ({"text", "importQuestion"}, add_text),
+    "comment": verb("comment", {"text": "WFCommentActionText"}),
+    "show": verb("showresult", {"text": "Text"}),
+    "alert": verb("alert", {"title": "WFAlertActionTitle", "message": "WFAlertActionMessage", "cancel": "WFAlertActionCancelButtonShown"},
+                  title="", cancel=False),
+    "notify": verb("notification", {"title": "WFNotificationActionTitle", "body": "WFNotificationActionBody",
+                                    "sound": "WFNotificationActionSound"}, sound=True),
+    "ask": verb("ask", {"prompt": "WFAskActionPrompt", "inputType": "WFInputType", "default": "WFAskActionDefaultAnswer",
+                        "multiline": "WFAllowsMultilineText"}, inputType="Text"),
+    "setvar": verb("setvariable", {"name": "WFVariableName", "input": "WFInput"}),
+    "getvar": ({"name"}, lambda b, s: b.raw(A + "getvariable", {"WFVariable": "$var:" + s["name"]}, s.get("as", s["name"]))),
+    "url": verb("url", {"url": "WFURLActionURL"}),
+    "openurl": verb("openurl", {"url": "WFInput"}),
+    "download": ({"url", "method", "headers", "json", "form", "body", "extra"}, add_download),
+    "quicklook": verb("previewdocument", {"input": "WFInput"}),
+    "wait": verb("delay", {"seconds": "WFDelayTime"}, seconds=1),
+    "getdict": verb("getvalueforkey", {"key": "WFDictionaryKey", "input": "WFInput"}),
+    "getclipboard": verb("getclipboard", {}, output="Clipboard"),
+    "setclipboard": verb("setclipboard", {"input": "WFInput"}),
+    "detectlinks": verb("detect.link", {"input": "WFInput"}, output="URLs", input="$input"),
+    "firstitem": ({"input"}, lambda b, s: b.raw(A + "getitemfromlist", {"WFInput": s.get("input", "$input"), "WFItemSpecifier": "First Item"},
+                                                s.get("as", "First Item"))),
+    "changecase": verb("text.changecase", {"input": "text", "case": "WFCaseType"}, input="$input", case="lowercase"),
+    "replace": verb("text.replace", {
+        "input": "WFInput", "find": "WFReplaceTextFind", "replace": "WFReplaceTextReplace", "caseSensitive": "WFReplaceTextCaseSensitive",
+        "regex": "WFReplaceTextRegularExpression"}, input="$input", replace="", caseSensitive=False, regex=False),
+    "calculate": ({"input", "operation", "operand"}, add_calculate),
+    "sendmessage": verb("sendmessage", {"content": "WFSendMessageContent", "recipients": "WFSendMessageActionRecipients",
+                                        "showWhenRun": "ShowWhenRun"}, showWhenRun=False),
+    "if": ({"input", "condition", "compare", "group"},
+           lambda b, s: b.if_begin(s.get("input"), s.get("condition", 100), s.get("compare"), s.get("group"))),
+    "else": ({"group"}, lambda b, s: b.otherwise(s.get("group"))),
+    "endif": ({"group"}, lambda b, s: b.control_end(IF, s.get("group"), s.get("as"))),
+    "menu": ({"items", "prompt", "group"}, lambda b, s: b.menu_begin(s["items"], s.get("group"), s.get("prompt"))),
+    "case": ({"title", "group"}, lambda b, s: b.menu_case(s["title"], s.get("group"))),
+    "endmenu": ({"group"}, lambda b, s: b.control_end(MENU, s.get("group"), s.get("as"))),
+    "repeat": ({"count", "group"}, lambda b, s: b.repeat_count_begin(s.get("count", 1), s.get("group"), s.get("as"))),
+    "repeateach": ({"input", "group"}, lambda b, s: b.repeat_each_begin(s["input"], s.get("group"), s.get("as"))),
+    "endrepeat": ({"group"}, lambda b, s: b.control_end(None, s.get("group"), s.get("as"))),
+    "endblock": ({"identifier", "group"}, lambda b, s: b.control_end(s.get("identifier"), s.get("group"), s.get("as"))),
+}
+
+# Settings of the whole shortcut -> the arguments of ShortcutBuilder.
+SETTINGS = {
+    "name": "name", "icon": "icon", "types": "types", "inputClasses": "input_classes", "outputClasses": "output_classes",
+    "clientVersion": "client_version", "minimumClientVersion": "minimum_client_version", "hasOutputFallback": "has_output_fallback",
+    "hasInputVariables": "has_input_variables"}
+
+
+def check_keys(what, given, known):
+    for key in given:
+        if key not in known:
+            near = difflib.get_close_matches(key, known, n=1)
+            raise SpecError('%s has no "%s".%s' % (what, key, ' Did you mean "%s"?' % near[0] if near else " It takes: %s." % ", ".join(sorted(known))))
+
+
+def build(spec):
+    """The ShortcutBuilder that holds everything a spec asks for. Raises SpecError when the spec has a mistake."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("actions"), list):
+        raise SpecError('a spec is a JSON object with a "name" and a list of "actions".')
+    if not isinstance(spec.get("name"), str) or not spec["name"].strip():
+        raise SpecError('the spec needs a "name". It becomes the name of the shortcut on the iPhone.')
+    check_keys("a spec", spec, [*SETTINGS, "actions", "$schema"])
+    b = ShortcutBuilder(**{SETTINGS[key]: value for key, value in spec.items() if key in SETTINGS})
+    for index, step in enumerate(spec["actions"]):
+        do = step.get("do") if isinstance(step, dict) else None
+        try:
+            if do not in VERBS:
+                near = difflib.get_close_matches(str(do), VERBS, n=1)
+                raise SpecError('there is no "%s".%s For any other action, use "raw" with what find_action.py shows.'
+                                % (do, ' Did you mean "%s"?' % near[0] if near else ""))
+            keys, add = VERBS[do]
+            check_keys(do, step, {"do", "as", *keys})
+            add(b, step)
+        except KeyError as exc:
+            raise SpecError('actions[%d] (%s): it needs "%s".' % (index, do, exc.args[0])) from None
+        except SpecError as exc:
+            raise SpecError("actions[%d] (%s): %s" % (index, do, exc)) from None
     return b
 
 
+# --- the command -------------------------------------------------------------
+
+def safe_filename(name):
+    """A file name every system accepts. The name of the file is the name of the shortcut on the iPhone."""
+    return re.sub(r'[<>"?*\x00-\x1f]', "", re.sub(r"[/\\|:]", "-", name)).strip(" .") or "Shortcut"
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("spec", help="JSON spec file (see assets/spec.schema.json)")
-    ap.add_argument("-o", "--output", help="output .shortcut path (default: '<Name>.shortcut' in cwd)")
-    ap.add_argument("--xml", action="store_true", help="write XML plist instead of binary")
-    ap.add_argument("--stdout", action="store_true", help="print plist as JSON instead of writing a file")
-    ap.add_argument("--lint-target", choices=["ios", "macos"], default="ios", help="lint target for the auto-validation gate")
-    ap.add_argument("--lint-min-os", type=int, default=26, help="minimum OS major version for the lint gate")
-    ap.add_argument("--seed", help="deterministic UUID seed (e.g. 6f2b1c4e-8a3d-4f5b-9c2d-7e1a6b0d4f38) — the same seed always produces the same file")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("spec", help="the JSON spec")
+    ap.add_argument("-o", "--output", help='where to write the file (default: "<name>.unsigned.shortcut" in this folder)')
+    ap.add_argument("--target", "--lint-target", choices=["ios", "macos", "both"], default="ios", help="ios covers iPhone and iPad (default)")
+    ap.add_argument("--min-os", "--lint-min-os", type=int, help="oldest OS version the shortcut has to run on, such as 18")
+    ap.add_argument("--xml", action="store_true", help="write the file as readable XML")
+    ap.add_argument("--stdout", action="store_true", help="print the shortcut as JSON and write no file")
+    ap.add_argument("--seed", type=uuid.UUID, help="a UUID; the same seed and spec always give the same file")
     args = ap.parse_args()
-
     if args.seed:
-        try:
-            seed = uuid.UUID(args.seed)
-        except ValueError:
-            ap.error("--seed must be a UUID, e.g. 6f2b1c4e-8a3d-4f5b-9c2d-7e1a6b0d4f38 (got %r)" % args.seed)
-        set_uuid_seed(str(seed))
+        set_uuid_seed(str(args.seed))
 
-    with open(args.spec, "r", encoding="utf-8") as f:
-        spec = json.load(f)
-
-    b = build(spec)
-    plist = b.to_plist()
-
-    findings = validate_shortcut.validate(plist, target=args.lint_target, min_os=args.lint_min_os)
-    for item in findings.items:
-        if item["severity"] in ("error", "warning"):
-            print("%s [%s] %s" % (item["severity"].upper(), item["code"], item["message"]))
-    if findings.by("error"):
-        print("validation failed — not writing output")
-        sys.exit(1)
+    try:
+        with open(args.spec, encoding="utf-8-sig") as file:
+            b = build(json.load(file))
+    except (OSError, ValueError) as exc:
+        print("Nothing written. %s: %s" % (args.spec, exc))
+        return 1
+    plist, failed = b.to_plist(), False
+    for target in ["ios", "macos"] if args.target == "both" else [args.target]:
+        found = validate(plist, target, args.min_os)
+        failed = failed or bool(found.by("error"))
+        for item in found.by("error") + found.by("warning"):
+            print(describe(item))
+    if failed:
+        print("Nothing written. Fix the errors in the spec and build again; references/lint-rules.md explains the codes.")
+        return 1
 
     if args.stdout:
-        print(json.dumps(plist, indent=2, default=str))
-        return
-
-    out = args.output or (safe_filename(spec["name"]) + ".shortcut")
-    parent = os.path.dirname(os.path.abspath(out))
-    if parent and not os.path.isdir(parent):
-        os.makedirs(parent, exist_ok=True)
-    b.dump(out, fmt=plistlib.FMT_XML if args.xml else plistlib.FMT_BINARY)
-    print("built %s (%d actions, %s plist)" % (out, len(b.actions), "XML" if args.xml else "binary"))
-    print("next: lint with scripts/validate_shortcut.py, then deploy — see references/deployment-and-debugging.md")
-    print("  iOS 15+ import needs a SIGNED file: run  python scripts/sign_shortcut.py \"%s\" -o signed.shortcut" % out)
+        print(json.dumps(plist, indent=2, ensure_ascii=False, default=str))
+        return 0
+    output = args.output or safe_filename(b.name) + ".unsigned.shortcut"
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    b.dump(output, plistlib.FMT_XML if args.xml else plistlib.FMT_BINARY)
+    print('Wrote "%s" (%d actions), still unsigned.\nNext: sign_shortcut.py "%s"' % (output, len(b.actions), output))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

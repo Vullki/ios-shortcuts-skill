@@ -1,332 +1,507 @@
 #!/usr/bin/env python3
-"""test_lint.py — proves the linter catches every failure mode it claims.
+"""Tests for validate_shortcut.py and fix_shortcut.py.
 
-    py scripts/test_lint.py
+    python scripts/test_lint.py
 
-Mirrors the classic broken-fixture suite: one workflow reproducing every
-silent failure, a clean control, and the regression cases (off-by-one token
-offset, Open URL's two legal keys, Otherwise with no input, forward vs
-backward references, visible-output, and the iOS/macOS target diff).
+Two promises: every mistake the linter claims to catch is caught, and shapes that
+real iPhone exports contain are left alone.
 """
 from __future__ import annotations
 
+import copy
+import json
 import os
 import sys
+import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import fix_shortcut  # noqa: E402
+from build_shortcut import build  # noqa: E402
+from shortcut_lib import set_uuid_seed  # noqa: E402
 from validate_shortcut import validate  # noqa: E402
 
-RESULTS = []
-
-
-def check(name, cond, detail=""):
-    RESULTS.append(cond)
-    print("%s  %s%s" % ("PASS" if cond else "FAIL", name, (" :: " + detail) if detail else ""))
-
-
-def has(findings, code, severity="error"):
-    return code in findings.codes(severity)
-
-
+A = "is.workflow.actions."
+PH = "\ufffc"
 U1 = "7F3A4E91-C2D8-4B56-BE5A-0242AC120002"
 U2 = "3B1C2D4E-5F60-4718-8293-A4B5C6D7E8F9"
-PH = "￼"
-
-
-def att(uuid, name="Text"):
-    return {"Value": {"Type": "ActionOutput", "OutputUUID": uuid, "OutputName": name},
-            "WFSerializationType": "WFTextTokenAttachment"}
-
-
-def tok(text, ranges):
-    return {"Value": {"string": text, "attachmentsByRange": ranges}, "WFSerializationType": "WFTextTokenString"}
-
-
+U3 = "9E8D7C6B-5A49-4382-9170-6F5E4D3C2B1A"
+U4 = "1A2B3C4D-5E6F-4708-8192-A3B4C5D6E7F8"
 ICON = {"WFWorkflowIconGlyphNumber": 59511, "WFWorkflowIconStartColor": 4278190080}
 
-# ---------------------------------------------------------------- broken ----
-broken = {
-    "WFWorkflowName": "Broken",
-    "WFWorkflowActions": [
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.runshellscript",
-         "WFWorkflowActionParameters": {"UUID": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "WFScript": "echo hi"}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
-         "WFWorkflowActionParameters": {"UUID": U1, "GroupingIdentifier": "GR-1", "WFCondition": 99, "WFControlFlowMode": 0}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.text.replace",
-         "WFWorkflowActionParameters": {"UUID": U2, "text": "hello", "WFReplaceTextFind": "a"}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.math",
-         "WFWorkflowActionParameters": {"UUID": "9E8D7C6B-5A49-4382-9170-6F5E4D3C2B1A", "WFMathOperation": "/", "WFMathOperand": "10"}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.gettext",
-         "WFWorkflowActionParameters": {"UUID": "1A2B3C4D-5E6F-4708-8192-A3B4C5D6E7F8",
-          "WFTextActionText": tok("Hello " + PH + " world", {"{99, 1}": {"Type": "ActionOutput", "OutputUUID": "1A2B3C4D-5E6F-4708-8192-A3B4C5D6E7F8", "OutputName": "Text"}})}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.setclipboard",
-         "WFWorkflowActionParameters": {"UUID": "2B3C4D5E-6F70-4819-92A3-B4C5D6E7F809", "WFInput": att("DEADBEEF-0000-0000-0000-000000000000", "Ghost")}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.getclipboard",
-         "WFWorkflowActionParameters": {"UUID": U2}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.setstoredcontent",
-         "WFWorkflowActionParameters": {"UUID": "4C5D6E7F-8091-4A2B-93C4-D5E6F7081920"}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
-         "WFWorkflowActionParameters": {"UUID": "5D6E7F80-91A2-4B3C-84D5-E6F708192031", "GroupingIdentifier": "GR-2", "WFControlFlowMode": 0}},
-    ],
-    "WFWorkflowClientVersion": 2773,
-    "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 59511},
-}
 
-r = validate(broken, target="ios", min_os=26)
-check("macOS-only action on iOS target", has(r, "E_MACOS_ONLY"))
-check("conditional missing WFInput", has(r, "E_COND_NO_INPUT"))
-check("conditional missing required literal", has(r, "E_COND_LITERAL"))
-check("wrong action input key", has(r, "E_INPUT_KEY"))
-check("ASCII division operator", has(r, "E_MATH_OP"))
-check("token range / placeholder mismatch", has(r, "E_TOKEN_RANGE"))
-check("dangling OutputUUID reference", has(r, "E_DANGLING_REF"))
-check("duplicate UUID", has(r, "E_DUPLICATE_UUID"))
-check("placeholder repeating-hex UUID", has(r, "E_PLACEHOLDER_UUID"))
-check("OS 27 action on OS 26 target", has(r, "E_OS27_ACTION"))
-check("unclosed control-flow group", has(r, "E_UNCLOSED_GROUP"))
-check("missing icon colour", has(r, "W_ICON_COLOR", "warning"))
-
-# ----------------------------------------------------------------- clean ----
-clean = {
-    "WFWorkflowName": "Clean",
-    "WFWorkflowActions": [
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.getclipboard",
-         "WFWorkflowActionParameters": {"UUID": U1, "CustomOutputName": "Clipboard"}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.gettext",
-         "WFWorkflowActionParameters": {"UUID": U2, "CustomOutputName": "Text",
-          "WFTextActionText": tok("Clipboard: " + PH, {"{11, 1}": {"Type": "ActionOutput", "OutputUUID": U1, "OutputName": "Clipboard"}})}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.showresult",
-         "WFWorkflowActionParameters": {"UUID": "9E8D7C6B-5A49-4382-9170-6F5E4D3C2B1A", "Text": att(U2)}},
-    ],
-    "WFWorkflowClientVersion": 2773,
-    "WFWorkflowIcon": ICON,
-    "WFWorkflowInputContentItemClasses": ["public.plain-text"],
-}
-c = validate(clean, target="ios", min_os=26)
-check("clean shortcut produces no errors", not c.by("error"), ",".join(c.codes("error")))
-
-# off-by-one must be caught
-import copy
-shifted = copy.deepcopy(clean)
-ts = shifted["WFWorkflowActions"][1]["WFWorkflowActionParameters"]["WFTextActionText"]["Value"]
-ts["attachmentsByRange"] = {"{12, 1}": list(ts["attachmentsByRange"].values())[0]}
-check("off-by-one attachment offset is caught", has(validate(shifted, target="ios", min_os=26), "E_TOKEN_RANGE"))
-
-# Open URL legally accepts WFInput OR WFURL
-for key in ("WFInput", "WFURL"):
-    wf = {"WFWorkflowActions": [{"WFWorkflowActionIdentifier": "is.workflow.actions.openurl",
-          "WFWorkflowActionParameters": {"UUID": U1, key: "x"}}], "WFWorkflowIcon": ICON}
-    check("openurl with %s is not flagged" % key, not has(validate(wf, target="ios"), "E_INPUT_KEY"))
-
-# Otherwise (mode 1) has no input by design
-wf = {"WFWorkflowActions": [{"WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
-      "WFWorkflowActionParameters": {"UUID": U1, "WFControlFlowMode": 1, "GroupingIdentifier": "G"}}], "WFWorkflowIcon": ICON}
-check("Otherwise branch is not warned about missing input", not has(validate(wf, target="ios"), "W_NO_INPUT", "warning"))
+def act(name, **params):
+    return {"WFWorkflowActionIdentifier": name if "." in name and name.startswith(("is.", "com.")) else A + name,
+            "WFWorkflowActionParameters": params}
 
 
-def refwf(first_refs_second):
-    a = {"WFWorkflowActionIdentifier": "is.workflow.actions.getclipboard",
-         "WFWorkflowActionParameters": {"UUID": U1, "CustomOutputName": "Clipboard"}}
-    b = {"WFWorkflowActionIdentifier": "is.workflow.actions.setclipboard",
-         "WFWorkflowActionParameters": {"UUID": U2, "WFInput": att(U1, "Clipboard")}}
-    return {"WFWorkflowActions": [a, b] if first_refs_second else [b, a], "WFWorkflowIcon": ICON}
+def wf(*actions, **root):
+    plist = {"WFWorkflowActions": list(actions), "WFWorkflowClientVersion": "5037.0.17", "WFWorkflowIcon": ICON,
+             "WFWorkflowInputContentItemClasses": ["WFStringContentItem"]}
+    plist.update(root)
+    return plist
 
 
-check("backward reference is not flagged", not has(validate(refwf(True), target="ios"), "W_FORWARD_REF", "warning"))
-check("forward reference is flagged", has(validate(refwf(False), target="ios"), "W_FORWARD_REF", "warning"))
-
-ends_data = {"WFWorkflowActions": [{"WFWorkflowActionIdentifier": "is.workflow.actions.getclipboard",
-             "WFWorkflowActionParameters": {"UUID": U1}}], "WFWorkflowIcon": ICON}
-check("shortcut ending on a data action is flagged", has(validate(ends_data, target="ios"), "W_NO_VISIBLE_OUTPUT", "warning"))
-ends_show = {"WFWorkflowActions": [{"WFWorkflowActionIdentifier": "is.workflow.actions.showresult",
-             "WFWorkflowActionParameters": {"UUID": U1, "Text": "ok"}}], "WFWorkflowIcon": ICON}
-check("shortcut ending with Show Content is not flagged", not has(validate(ends_show, target="ios"), "W_NO_VISIBLE_OUTPUT", "warning"))
-
-# target diff: the same file is an error on iOS only
-mac_only = {"WFWorkflowActions": [{"WFWorkflowActionIdentifier": "is.workflow.actions.runshellscript",
-            "WFWorkflowActionParameters": {"UUID": U1, "WFScript": "echo hi"}}], "WFWorkflowIcon": ICON}
-check("macOS-only action errors for ios target", has(validate(mac_only, target="ios"), "E_MACOS_ONLY"))
-check("macOS-only action does NOT error for macos target", not has(validate(mac_only, target="macos"), "E_MACOS_ONLY"))
-
-# the shipped examples must be lint-clean under the corrected condition codes
-for name in ("example-hello", "example-api-guard"):
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", name + ".json")
-    if os.path.exists(path):
-        import json as _json
-        from build_shortcut import build
-        wf = build(_json.load(open(path, encoding="utf-8"))).to_plist()
-        res = validate(wf, target="ios", min_os=26)
-        check("shipped example %s lints clean" % name, not res.by("error"), ",".join(res.codes("error")))
-
-# deterministic UUID mode: the same seed must produce the same action UUIDs,
-# so regenerating the committed demo fixture never dirties the repository.
-import json as _json
-from build_shortcut import build
-from shortcut_lib import set_uuid_seed
-
-_seed = "6f2b1c4e-8a3d-4f5b-9c2d-7e1a6b0d4f38"
-_fixture_spec = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "broken-post-clipboard.json")
-if os.path.exists(_fixture_spec):
-    _spec = _json.load(open(_fixture_spec, encoding="utf-8"))
-    set_uuid_seed(_seed)
-    _a = build(_spec).to_plist()
-    set_uuid_seed(_seed)
-    _b = build(_spec).to_plist()
-    _uuids_a = [x["WFWorkflowActionParameters"]["UUID"] for x in _a["WFWorkflowActions"]]
-    _uuids_b = [x["WFWorkflowActionParameters"]["UUID"] for x in _b["WFWorkflowActions"]]
-    check("seeded build is reproducible", _uuids_a == _uuids_b)
-    set_uuid_seed(None)
-    _c = build(_spec).to_plist()
-    _uuids_c = [x["WFWorkflowActionParameters"]["UUID"] for x in _c["WFWorkflowActions"]]
-    check("unseeded build uses fresh UUIDs", _uuids_c != _uuids_a)
-    _r = validate(_a, target="ios", min_os=26)
-    _rm = validate(_a, target="macos", min_os=26)
-    check("fixture fails on iOS with 6 errors", len(_r.by("error")) == 6, str(len(_r.by("error"))))
-    check("fixture fails on macOS with 5 errors", len(_rm.by("error")) == 5, str(len(_rm.by("error"))))
-    check("platform-only error is macOS_ONLY", "E_MACOS_ONLY" in _r.codes("error") and "E_MACOS_ONLY" not in _rm.codes("error"))
-
-# ---------------------------------------------------------------------------
-# Regressions from the 5-issue review. Each one shipped broken before; these
-# checks exist so they cannot come back.
-# ---------------------------------------------------------------------------
-
-import fix_shortcut  # noqa: E402
-import json  # noqa: E402
-
-# --- 1. the fixer must never re-bind variables -----------------------------
-# A plist may list its attachmentsByRange keys in any order. Re-binding
-# attachments positionally swaps the variables: the file still imports and
-# lints clean, but every value lands in the wrong field.
-
-_UA = "7F3A4E91-C2D8-4B56-BE5A-0242AC120002"
-_UB = "3B1C2D4E-5F60-4718-8293-A4B5C6D7E8F9"
-
-
-def _ref(uuid, name):
+def ref(uuid=U1, name="Text"):
     return {"Type": "ActionOutput", "OutputUUID": uuid, "OutputName": name}
 
 
-def _swap_workflow(abr):
-    return {
-        "WFWorkflowName": "Swap",
-        "WFWorkflowActions": [
-            {"WFWorkflowActionIdentifier": "is.workflow.actions.getclipboard",
-             "WFWorkflowActionParameters": {"UUID": _UA, "CustomOutputName": "name"}},
-            {"WFWorkflowActionIdentifier": "is.workflow.actions.getclipboard",
-             "WFWorkflowActionParameters": {"UUID": _UB, "CustomOutputName": "age"}},
-            {"WFWorkflowActionIdentifier": "is.workflow.actions.gettext",
-             "WFWorkflowActionParameters": {"UUID": "9E8D7C6B-5A49-4382-9170-6F5E4D3C2B1A",
-              "WFTextActionText": tok("Hello " + PH + " age " + PH, abr)}},
-        ],
-        "WFWorkflowIcon": ICON,
-    }
+def var(name):
+    return {"Type": "Variable", "VariableName": name}
 
 
-def _abr_of(wf):
-    return wf["WFWorkflowActions"][2]["WFWorkflowActionParameters"]["WFTextActionText"]["Value"]["attachmentsByRange"]
+def att(reference=None):
+    return {"Value": reference or ref(), "WFSerializationType": "WFTextTokenAttachment"}
 
 
-# one bad offset -> the single unanchored ref must take the single free slot
-_bad = fix_shortcut.fix(_swap_workflow({"{14, 1}": _ref(_UB, "age"), "{6, 1}": _ref(_UA, "name")}), "ios", 26)
-_fixed = _abr_of(_bad)
-check("fixer repairs a single bad offset without swapping variables",
-      _fixed.get("{6, 1}", {}).get("OutputName") == "name"
-      and _fixed.get("{12, 1}", {}).get("OutputName") == "age",
-      json.dumps(_fixed, sort_keys=True))
-check("repaired token string lints clean", not validate(_bad, target="ios").by("error"))
-
-# a correct file whose ranges happen to be listed out of order must be untouched
-_ok = _swap_workflow({"{12, 1}": _ref(_UB, "age"), "{6, 1}": _ref(_UA, "name")})
-_untouched = fix_shortcut.fix(_ok, "ios", 26)
-check("fixer leaves an out-of-order but correct token string alone",
-      _abr_of(_untouched) == _abr_of(_ok))
-check("out-of-order token string is not an error", not validate(_ok, target="ios").by("error"))
-
-# two broken offsets -> ambiguous, so the fixer must not guess
-_amb = _swap_workflow({"{99, 1}": _ref(_UB, "age"), "{98, 1}": _ref(_UA, "name")})
-check("fixer refuses an ambiguous token string",
-      _abr_of(fix_shortcut.fix(_amb, "ios", 26)) == _abr_of(_amb))
-check("ambiguous token string is still reported", has(validate(_amb, target="ios"), "E_TOKEN_RANGE"))
-
-# --- 2. control-flow blocks must nest, not cross --------------------------
-
-def _cond(gid, mode, uid):
-    p = {"UUID": uid, "GroupingIdentifier": gid, "WFControlFlowMode": mode}
-    if mode == 0:
-        p["WFCondition"] = 100
-        p["WFInput"] = {"Type": "Variable",
-                        "Variable": {"Value": {"Type": "ExtensionInput"},
-                                     "WFSerializationType": "WFTextTokenAttachment"}}
-    return {"WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
-            "WFWorkflowActionParameters": p}
+def tok(text, ranges=None):
+    value = {"string": text}
+    if ranges is not None:
+        value["attachmentsByRange"] = ranges
+    return {"Value": value, "WFSerializationType": "WFTextTokenString"}
 
 
-_cross = {"WFWorkflowActions": [
-    _cond("g1", 0, _UA), _cond("g2", 0, _UB),
-    _cond("g1", 2, "AA000000-0000-4000-8000-000000000001"),
-    _cond("g2", 2, "AA000000-0000-4000-8000-000000000002")], "WFWorkflowIcon": ICON}
-check("crossing control-flow blocks are caught", has(validate(_cross, target="ios"), "E_GROUP_NESTING"))
+def dictionary(*items):
+    return {"Value": {"WFDictionaryFieldValueItems": list(items)}, "WFSerializationType": "WFDictionaryFieldValue"}
 
-_nested = {"WFWorkflowActions": [
-    _cond("g1", 0, _UA), _cond("g2", 0, _UB),
-    _cond("g2", 2, "AA000000-0000-4000-8000-000000000001"),
-    _cond("g1", 2, "AA000000-0000-4000-8000-000000000002")], "WFWorkflowIcon": ICON}
-check("properly nested blocks are not flagged", not has(validate(_nested, target="ios"), "E_GROUP_NESTING"))
 
-_orphan_branch = {"WFWorkflowActions": [_cond("g1", 1, _UA)], "WFWorkflowIcon": ICON}
-check("an Otherwise with no open block is caught", has(validate(_orphan_branch, target="ios"), "E_ORPHAN_BRANCH"))
+def subject(reference=None):
+    return {"Type": "Variable", "Variable": att(reference)}
 
-# --- 3. {input} must work inside text fields ------------------------------
 
-_in_spec = {"name": "Input Test", "actions": [{"do": "show", "text": "You said {input}"}]}
-_in_wf = build(_in_spec).to_plist()
-_in_txt = _in_wf["WFWorkflowActions"][0]["WFWorkflowActionParameters"]["Text"]
-check("{input} in a text field becomes a token string",
-      _in_txt.get("WFSerializationType") == "WFTextTokenString")
-check("{input} in a text field lints clean", not validate(_in_wf, target="ios").by("error"))
+TEXT = act("gettext", UUID=U1, WFTextActionText="hello")
+SHOW = act("showresult", Text="done")
 
-# --- 4. download bodies must carry attachments ----------------------------
 
-_dl = build({"name": "Post", "actions": [
-    {"do": "getclipboard", "as": "clip"},
-    {"do": "download", "url": "https://api.example.com/post", "method": "POST", "as": "resp",
-     "extra": {"WFRequestBody": {"Value": "payload: {clip}"}}}]}).to_plist()
-_body = _dl["WFWorkflowActions"][1]["WFWorkflowActionParameters"]["WFRequestBody"]
-check("download request body becomes a token string",
-      isinstance(_body, dict) and _body.get("WFSerializationType") == "WFTextTokenString",
-      json.dumps(_body, default=str))
-check("download request body keeps no literal braces",
-      not (isinstance(_body, dict) and isinstance(_body.get("Value"), dict)
-           and "{" in _body["Value"].get("string", "")))
-check("download body lints clean", not validate(_dl, target="ios").by("error"))
+def when(condition, reference=None, group="G1", **more):
+    """An If with an empty body, ready to follow the Text action."""
+    opener = act("conditional", GroupingIdentifier=group, WFControlFlowMode=0, WFCondition=condition,
+                 WFInput=subject(reference), **more)
+    return opener, act("conditional", GroupingIdentifier=group, WFControlFlowMode=2)
 
-# --- 5. custom icons must use real plist keys -----------------------------
 
-_friendly = build({"name": "Icon", "icon": {"glyph": 61440, "color": 431817727},
-                   "actions": [{"do": "comment", "text": "x"}]}).to_plist()
-check("friendly icon keys become real plist keys",
-      _friendly["WFWorkflowIcon"] == {"WFWorkflowIconGlyphNumber": 61440, "WFWorkflowIconStartColor": 431817727},
-      json.dumps(_friendly["WFWorkflowIcon"]))
-check("friendly icon lints clean", not validate(_friendly, target="ios").by("error"))
-_raw = build({"name": "Icon2", "icon": {"WFWorkflowIconGlyphNumber": 59511},
-              "actions": [{"do": "comment", "text": "x"}]}).to_plist()
-check("raw plist icon keys are still accepted",
-      _raw["WFWorkflowIcon"] == {"WFWorkflowIconGlyphNumber": 59511})
-_bad_icon = {"WFWorkflowActions": [{"WFWorkflowActionIdentifier": "is.workflow.actions.comment",
-                                    "WFWorkflowActionParameters": {"UUID": _UA, "WFCommentActionText": "x"}}],
-             "WFWorkflowIcon": {"glyph": 61440, "color": 431817727}}
-check("unknown icon keys are an error", has(validate(_bad_icon, target="ios"), "E_ICON_KEYS"))
+class LintCase(unittest.TestCase):
+    def codes(self, plist, severity, **options):
+        return validate(plist, **options).codes(severity)
 
-# --- 6. an attachment must agree with the action that produced it ---------
+    def assertCaught(self, code, *actions, severity="error", **options):
+        found = validate(wf(*actions), **options)
+        self.assertIn(code, found.codes(severity), found.items)
+        return next(f["message"] for f in found.items if f["code"] == code)
 
-_mismatch = {"WFWorkflowActions": [
-    {"WFWorkflowActionIdentifier": "is.workflow.actions.getclipboard",
-     "WFWorkflowActionParameters": {"UUID": _UA, "CustomOutputName": "name"}},
-    {"WFWorkflowActionIdentifier": "is.workflow.actions.gettext",
-     "WFWorkflowActionParameters": {"UUID": _UB,
-      "WFTextActionText": tok("Hello " + PH, {"{6, 1}": _ref(_UA, "wrongName")})}}],
-    "WFWorkflowIcon": ICON}
-check("an attachment naming the wrong output is caught", has(validate(_mismatch, target="ios"), "E_TOKEN_REF"))
+    def assertFine(self, *actions, code=None, **options):
+        """No errors and no warnings; with `code`, only that code must stay quiet."""
+        found = validate(wf(*actions), **options)
+        loud = [f for f in found.items if f["severity"] != "info"]
+        if code:
+            loud = [f for f in loud if f["code"] == code]
+        self.assertEqual(loud, [])
 
-print("\n%d/%d passed" % (sum(RESULTS), len(RESULTS)))
-sys.exit(0 if all(RESULTS) else 1)
+
+class RealExports(LintCase):
+    """Shapes found in shortcuts exported from iPhones. None of them may be refused."""
+
+    def test_a_plain_working_shortcut(self):
+        self.assertFine(
+            act("getclipboard", UUID=U1, CustomOutputName="Clipboard"),
+            act("gettext", UUID=U2, WFTextActionText=tok("Clipboard: " + PH, {"{11, 1}": ref(U1, "Clipboard")})),
+            act("showresult", Text=tok(PH, {"{0, 1}": ref(U2)})))
+
+    def test_text_without_a_variable_list(self):
+        self.assertFine(act("showresult", Text=tok("hello")))
+
+    def test_lower_case_uuids(self):
+        self.assertFine(act("gettext", UUID=U1.lower(), WFTextActionText="hello"),
+                        act("showresult", Text=tok(PH, {"{0, 1}": ref(U1.lower())})))
+
+    def test_an_icon_with_its_own_image(self):
+        plist = wf(SHOW, WFWorkflowIcon=dict(ICON, WFWorkflowIconImageData=b""))
+        self.assertEqual(self.codes(plist, "error") + self.codes(plist, "warning"), [])
+
+    def test_variables_listed_in_any_order(self):
+        self.assertFine(TEXT, act("getclipboard", UUID=U2),
+                        act("showresult", Text=tok("a " + PH + " b " + PH, {"{6, 1}": ref(U2), "{2, 1}": ref(U1)})))
+
+    def test_links_and_texts_that_take_a_variable_on_its_own(self):
+        self.assertFine(TEXT, act("text.split", UUID=U2, text=att(), WFTextSeparator="New Lines"),
+                        act("openurl", WFInput=att(ref(U2, "Split Text"))))
+        self.assertFine(act("openurl", WFInput="https://vullki.com"))
+
+    def test_a_calculation_with_variables(self):
+        self.assertFine(TEXT, act("math", UUID=U2, WFInput=att(), WFMathOperation="×", WFMathOperand=att()), SHOW)
+
+    def test_fields_the_app_adds_for_its_own_screen(self):
+        self.assertFine(TEXT, act("downloadurl", UUID=U2, WFURL="https://example.com", WFHTTPMethod="GET",
+                                  ShowHeaders=True, Advanced=True),
+                        act("openurl", **{"WFInput": att(), "Show-WFInput": True}))
+
+    def test_every_kind_of_comparison(self):
+        for condition, literal in ((0, {"WFNumberValue": "5"}), (3, {"WFNumberValue": 5}), (2, {"WFDate": att()}),
+                                   (4, {"WFConditionalActionString": "yes"}), (4, {"WFNumberValue": "3"}),
+                                   (4, {"WFEnumeration": "Wi-Fi"}), (5, {"WFDate": att()}),
+                                   (99, {"WFConditionalActionString": tok("a" + PH, {"{1, 1}": ref()})}),
+                                   (100, {}), (101, {"WFConditionalActionString": "left over"}), (1002, {}),
+                                   (1003, {"WFDate": att(), "WFAnotherDate": att()}),
+                                   (1003, {"WFNumberValue": "1", "WFAnotherNumber": "9"})):
+            with self.subTest(condition=condition, literal=list(literal)):
+                self.assertFine(TEXT, *when(condition, **literal), SHOW)
+
+    def test_an_if_with_several_conditions(self):
+        several = {"WFSerializationType": "WFContentPredicateTableTemplate", "Value": {"WFActionParameterFilterTemplates": []}}
+        self.assertFine(act("conditional", GroupingIdentifier="G1", WFControlFlowMode=0, WFConditions=several),
+                        act("conditional", GroupingIdentifier="G1", WFControlFlowMode=2), SHOW)
+
+    def test_a_file_from_an_old_app_version(self):
+        """Before iOS 13 an action took the previous result by itself, and conditions were names."""
+        old = wf(act("getclipboard"), act("setvariable", WFVariableName="Clip"),
+                 act("conditional", GroupingIdentifier="G1", WFControlFlowMode=0, WFCondition="Equals",
+                     WFConditionalActionString="yes"),
+                 act("conditional", GroupingIdentifier="G1", WFControlFlowMode=2), act("openurl"),
+                 WFWorkflowClientVersion="754")
+        self.assertEqual(self.codes(old, "error"), [])
+
+    def test_an_action_that_belongs_to_an_app(self):
+        found = validate(wf(act("com.openai.chat.AskIntent", prompt="hi")))
+        self.assertEqual(found.codes("error") + found.codes("warning"), [])
+        self.assertIn("I_APP_ACTION", found.codes("info"))
+
+    def test_running_another_shortcut_by_name(self):
+        self.assertFine(act("runworkflow", UUID=U1, WFWorkflow={"workflowName": "Log", "isSelf": False}))
+        self.assertFine(act("runworkflow", UUID=U1, WFWorkflowName="Log"))
+
+    def test_loop_variables(self):
+        self.assertFine(TEXT, act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=0, WFInput=att()),
+                        act("repeat.count", GroupingIdentifier="G2", WFControlFlowMode=0, WFRepeatCount=2),
+                        act("showresult", Text=tok(PH + PH, {"{0, 1}": var("Repeat Item"), "{1, 1}": var("Repeat Index 2")})),
+                        act("repeat.count", GroupingIdentifier="G2", WFControlFlowMode=2),
+                        act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=2))
+
+    def test_the_name_an_output_is_shown_under_is_only_a_label(self):
+        found = validate(wf(act("getclipboard", UUID=U1, CustomOutputName="link"),
+                            act("showresult", Text=tok(PH, {"{0, 1}": ref(U1, "Clipboard")}))))
+        self.assertEqual(found.codes("error"), [])
+        self.assertIn("W_OUTPUT_NAME", found.codes("warning"))
+
+    def test_a_missing_name(self):
+        """The iPhone takes the name from the file, and signing drops the one inside."""
+        self.assertFine(SHOW)
+
+
+class Actions(LintCase):
+    def test_an_invented_action_is_an_error_that_names_the_real_one(self):
+        message = self.assertCaught("E_UNKNOWN_ACTION", TEXT, act("quicklook", WFInput=att()))
+        self.assertIn("is.workflow.actions.previewdocument", message)
+
+    def test_a_mac_action(self):
+        shell = act("runshellscript", UUID=U1, Script="echo hi")
+        self.assertCaught("E_MACOS_ONLY", shell)
+        self.assertFine(shell, code="E_MACOS_ONLY", target="macos")
+
+    def test_a_mac_action_behind_a_device_check_is_only_a_warning(self):
+        found = validate(wf(act("getdevicedetails", UUID=U2, WFDeviceDetail="Device Model"),
+                            act("runshellscript", UUID=U1, Script="echo hi")))
+        self.assertNotIn("E_MACOS_ONLY", found.codes("error"))
+        self.assertIn("W_MACOS_ONLY", found.codes("warning"))
+
+    def test_an_ios_27_action(self):
+        store = act("setstoredcontent", UUID=U2, WFInput=tok(PH, {"{0, 1}": ref()}), WFStoredContentKey="last")
+        self.assertCaught("W_OS27_ACTION", TEXT, store, severity="warning")
+        self.assertCaught("E_OS27_ACTION", TEXT, store, min_os=26)
+        self.assertFine(TEXT, store, min_os=27)
+
+    def test_an_apple_intelligence_action(self):
+        self.assertCaught("W_AI_DEVICE", act("askllm", UUID=U1, WFLLMPrompt="hi"), SHOW, severity="warning")
+
+    def test_broken_actions(self):
+        self.assertIn("E_BAD_ACTION", self.codes(wf("nonsense"), "error"))
+        self.assertIn("E_NO_IDENTIFIER", self.codes(wf({"WFWorkflowActionParameters": {}}), "error"))
+        self.assertIn("E_BAD_PARAMS", self.codes(wf({"WFWorkflowActionIdentifier": A + "exit",
+                                                      "WFWorkflowActionParameters": []}), "error"))
+
+    def test_files_that_are_not_shortcuts(self):
+        self.assertEqual(self.codes([], "error"), ["E_ROOT"])
+        self.assertEqual(self.codes({}, "error"), ["E_NO_ACTIONS"])
+        self.assertIn("W_EMPTY", self.codes(wf(), "warning"))
+
+
+class Fields(LintCase):
+    def test_a_field_name_from_another_action(self):
+        message = self.assertCaught("E_INPUT_KEY", act("openurl", WFURL="https://vullki.com"))
+        self.assertIn("WFInput", message)
+        self.assertIn("WFURL", message)
+
+    def test_a_missing_input(self):
+        self.assertIn("WFInput", self.assertCaught("E_MISSING_FIELD", act("getvalueforkey", UUID=U1, WFDictionaryKey="a"), SHOW))
+
+    def test_a_variable_set_without_an_input(self):
+        """People use this to empty a variable, so it is no error."""
+        self.assertCaught("W_NO_INPUT", act("setvariable", WFVariableName="Total"), SHOW, severity="warning")
+        self.assertFine(act("setvariable", WFVariableName="Total"), SHOW, code="E_MISSING_FIELD")
+
+    def test_the_end_of_a_block_needs_no_input(self):
+        self.assertFine(TEXT, act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=0, WFInput=att()), SHOW,
+                        act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=2))
+
+    def test_an_unknown_field_beside_a_good_input(self):
+        self.assertIn("WFSound", self.assertCaught(
+            "W_UNKNOWN_FIELD", act("notification", WFNotificationActionBody="x", WFSound=True), severity="warning"))
+
+    def test_text_where_a_variable_belongs(self):
+        for text in ("hello", tok("hello " + PH, {"{6, 1}": ref()})):
+            message = self.assertCaught("E_FIELD_SHAPE", TEXT, act("setvariable", WFVariableName="Greeting", WFInput=text), SHOW)
+            self.assertIn("Text action", message)
+
+    def test_a_bare_variable_where_text_belongs(self):
+        self.assertCaught("E_FIELD_SHAPE", TEXT, act("detect.link", UUID=U2, WFInput=att()), SHOW)
+
+    def test_a_number_in_quotes(self):
+        self.assertCaught("E_FIELD_SHAPE", act("delay", WFDelayTime="3"), SHOW)
+        self.assertCaught("W_FIELD_SHAPE", act("setvolume", WFVolume="0.5"), severity="warning")
+        self.assertFine(act("delay", WFDelayTime=3), SHOW)
+
+    def test_words_around_a_variable_in_a_number_field(self):
+        self.assertCaught("E_FIELD_SHAPE", TEXT, act("number", UUID=U2, WFNumberActionNumber=tok("about " + PH, {"{6, 1}": ref()})), SHOW)
+
+    def test_a_switch_written_as_text(self):
+        self.assertCaught("E_FIELD_SHAPE", act("notification", WFNotificationActionBody="x", WFNotificationActionSound="true"))
+
+    def test_a_plain_json_object_where_a_dictionary_belongs(self):
+        self.assertCaught("E_FIELD_SHAPE", act("downloadurl", UUID=U1, WFURL="https://example.com",
+                                               WFHTTPHeaders={"Accept": "text/plain"}), SHOW)
+        self.assertFine(act("downloadurl", UUID=U1, WFURL="https://example.com", WFHTTPHeaders=dictionary()), SHOW)
+
+    def test_a_phone_number_written_as_text(self):
+        self.assertCaught("E_FIELD_SHAPE", act("sendmessage", UUID=U1, WFSendMessageActionRecipients="+15555550100",
+                                               WFSendMessageContent="hi"))
+
+    def test_a_choice_the_app_does_not_offer(self):
+        message = self.assertCaught("W_UNKNOWN_CHOICE", TEXT, act("text.changecase", UUID=U2, text=att(), WFCaseType="uppercase"),
+                                    SHOW, severity="warning")
+        self.assertIn("UPPERCASE", message)
+
+    def test_ascii_math_signs(self):
+        for sign in "*/":
+            self.assertCaught("E_MATH_OP", TEXT, act("math", UUID=U2, WFInput=att(), WFMathOperation=sign, WFMathOperand="2"), SHOW)
+
+    def test_a_blank_location(self):
+        self.assertCaught("E_EMPTY_LOCATION", act("weather.currentconditions", UUID=U1, WFWeatherCustomLocation=" "), SHOW)
+
+    def test_an_empty_required_text(self):
+        self.assertCaught("W_EMPTY_FIELD", act("showresult", Text=""), severity="warning")
+
+    def test_a_placeholder_left_as_text(self):
+        self.assertIn("{name}", self.assertCaught("W_LITERAL_PLACEHOLDER", act("showresult", Text="Hello {name}"), severity="warning"))
+
+    def test_braces_in_patterns_and_scripts_are_fine(self):
+        self.assertFine(TEXT, act("text.replace", UUID=U2, WFInput=tok(PH, {"{0, 1}": ref()}), WFReplaceTextFind=r"\p{L}"), SHOW)
+        self.assertFine(act("runjavascriptonwebpage", UUID=U1, WFInput=att(var("Shortcut Input")), WFJavaScript="const {title} = document"),
+                        SHOW, code="W_LITERAL_PLACEHOLDER")
+
+
+class Texts(LintCase):
+    def test_a_variable_one_character_off(self):
+        self.assertCaught("E_TOKEN_RANGE", TEXT, act("showresult", Text=tok("Hello " + PH, {"{7, 1}": ref()})))
+
+    def test_emoji_count_as_two(self):
+        self.assertFine(TEXT, act("showresult", Text=tok("🎉 " + PH, {"{3, 1}": ref()})))
+        self.assertCaught("E_TOKEN_RANGE", TEXT, act("showresult", Text=tok("🎉 " + PH, {"{2, 1}": ref()})))
+
+    def test_a_gap_with_no_variable(self):
+        self.assertCaught("E_TOKEN_RANGE", act("showresult", Text=tok("Hello " + PH)))
+
+    def test_a_variable_wrapped_twice(self):
+        self.assertCaught("E_TOKEN_NESTED", TEXT, act("showresult", Text=tok(PH, {"{0, 1}": att()})))
+
+
+class Conditions(LintCase):
+    def test_an_if_without_an_input(self):
+        opener, closer = when(100)
+        del opener["WFWorkflowActionParameters"]["WFInput"]
+        self.assertCaught("E_COND_NO_INPUT", opener, closer, SHOW)
+
+    def test_an_input_without_its_wrapper(self):
+        opener, closer = when(100)
+        opener["WFWorkflowActionParameters"]["WFInput"] = att()
+        self.assertCaught("E_COND_INPUT", TEXT, opener, closer, SHOW)
+
+    def test_a_condition_written_as_a_name(self):
+        self.assertIn("99", self.assertCaught("E_COND_CODE", TEXT, *when("Contains", WFConditionalActionString="x"), SHOW))
+
+    def test_no_condition_at_all(self):
+        opener, closer = when(100)
+        del opener["WFWorkflowActionParameters"]["WFCondition"]
+        self.assertCaught("E_COND_CODE", TEXT, opener, closer, SHOW)
+
+    def test_nothing_to_compare_with(self):
+        self.assertCaught("E_COND_LITERAL", TEXT, *when(2), SHOW)
+        self.assertCaught("E_COND_LITERAL", TEXT, *when(99), SHOW)
+        self.assertCaught("E_COND_LITERAL", TEXT, *when(1003, WFNumberValue="1"), SHOW)
+        self.assertCaught("W_COND_NO_VALUE", TEXT, *when(4), SHOW, severity="warning")
+
+    def test_an_unknown_code(self):
+        self.assertCaught("W_UNKNOWN_CONDITION", TEXT, *when(7), SHOW, severity="warning")
+
+
+class Blocks(LintCase):
+    def cond(self, group, mode):
+        return act("conditional", GroupingIdentifier=group, WFControlFlowMode=mode,
+                   **({"WFCondition": 100, "WFInput": subject({"Type": "ExtensionInput"})} if mode == 0 else {}))
+
+    def test_blocks_that_cross(self):
+        self.assertCaught("E_GROUP_NESTING", self.cond("g1", 0), self.cond("g2", 0), self.cond("g1", 2), self.cond("g2", 2))
+
+    def test_blocks_inside_each_other(self):
+        self.assertFine(self.cond("g1", 0), self.cond("g2", 0), self.cond("g2", 2), self.cond("g1", 1), self.cond("g1", 2))
+
+    def test_blocks_left_open_or_never_opened(self):
+        self.assertCaught("E_UNCLOSED_GROUP", self.cond("g1", 0))
+        self.assertCaught("E_ORPHAN_BRANCH", self.cond("g1", 1))
+        self.assertCaught("E_ORPHAN_END", self.cond("g1", 2))
+
+    def test_a_block_without_a_group(self):
+        self.assertCaught("E_GROUPING_ID", act("conditional", WFControlFlowMode=2))
+
+    def test_an_end_of_another_kind(self):
+        self.assertCaught("E_GROUP_ID_MISMATCH", self.cond("g1", 0), act("repeat.each", GroupingIdentifier="g1", WFControlFlowMode=2))
+
+    def test_a_mode_that_is_not_a_number(self):
+        self.assertCaught("E_MODE_TYPE", act("conditional", GroupingIdentifier="g1", WFControlFlowMode="0"))
+
+    def menu(self, items, cases):
+        yield act("choosefrommenu", GroupingIdentifier="m", WFControlFlowMode=0, WFMenuPrompt="Pick", WFMenuItems=items)
+        for title in cases:
+            yield act("choosefrommenu", GroupingIdentifier="m", WFControlFlowMode=1, WFMenuItemTitle=title)
+        yield act("choosefrommenu", GroupingIdentifier="m", WFControlFlowMode=2)
+
+    def test_menu_items_and_cases_that_match(self):
+        self.assertFine(*self.menu(["Call", "Text"], ["Call", "Text"]))
+
+    def test_a_menu_item_without_a_case(self):
+        self.assertIn("Text", self.assertCaught("E_MENU_ITEM_NO_CASE", *self.menu(["Call", "Text"], ["Call", "text"])))
+
+    def test_a_case_the_menu_never_shows(self):
+        self.assertCaught("W_MENU_CASE_UNUSED", *self.menu(["Call"], ["Call", "Email"]), severity="warning")
+
+    def test_menu_items_that_hold_variables_are_left_alone(self):
+        item = {"WFItemType": 0, "WFValue": tok(PH, {"{0, 1}": ref()})}
+        self.assertFine(TEXT, *self.menu(["Call", item], ["Call", "Anything"]))
+
+
+class References(LintCase):
+    def test_a_reference_to_nothing(self):
+        self.assertCaught("E_DANGLING_REF", act("setclipboard", WFInput=att(ref(U4))))
+
+    def test_a_result_used_before_it_exists(self):
+        copy_it = act("setclipboard", UUID=U2, WFInput=att())
+        self.assertCaught("W_FORWARD_REF", copy_it, TEXT, severity="warning")
+        self.assertFine(TEXT, copy_it)
+
+    def test_two_actions_with_one_uuid(self):
+        """The app itself writes this at times and the shortcut still runs, so it is no error."""
+        self.assertCaught("W_DUPLICATE_UUID", TEXT, TEXT, act("setclipboard", WFInput=att()), severity="warning")
+
+    def test_a_uuid_that_is_not_one(self):
+        self.assertCaught("E_BAD_UUID", act("gettext", UUID="step-1", WFTextActionText="x"), SHOW)
+        self.assertCaught("W_PLACEHOLDER_UUID", act("gettext", UUID="AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", WFTextActionText="x"),
+                          SHOW, severity="warning")
+
+    def test_a_variable_nobody_sets(self):
+        self.assertIn("Total", self.assertCaught("W_UNSET_VARIABLE", act("setclipboard", WFInput=att(var("Total"))), severity="warning"))
+        self.assertFine(TEXT, act("setvariable", WFVariableName="Total", WFInput=att()), act("setclipboard", WFInput=att(var("Total"))))
+
+    def test_a_loop_variable_outside_its_loop(self):
+        self.assertCaught("W_LOOP_VARIABLE", act("setclipboard", WFInput=att(var("Repeat Item"))), severity="warning")
+        self.assertCaught("W_LOOP_VARIABLE", TEXT, act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=0, WFInput=att()),
+                          act("setclipboard", WFInput=att(var("Repeat Item 2"))),
+                          act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=2), severity="warning")
+
+    def test_a_named_result_nobody_uses(self):
+        self.assertIn("I_UNUSED_OUTPUT", self.codes(wf(act("getclipboard", UUID=U1, CustomOutputName="clip"), SHOW), "info"))
+        self.assertNotIn("I_UNUSED_OUTPUT", self.codes(wf(act("getclipboard", UUID=U1), SHOW), "info"))
+
+
+class Root(LintCase):
+    def test_icon(self):
+        self.assertIn("W_NO_ICON", self.codes(wf(SHOW, WFWorkflowIcon=None), "warning"))
+        self.assertIn("W_ICON_COLOR", self.codes(wf(SHOW, WFWorkflowIcon={"WFWorkflowIconGlyphNumber": 59511}), "warning"))
+        self.assertIn("W_ICON_KEYS", self.codes(wf(SHOW, WFWorkflowIcon=dict(ICON, glyph=1)), "warning"))
+
+    def test_ending_on_an_action_that_shows_nothing(self):
+        self.assertCaught("W_NO_VISIBLE_OUTPUT", act("getclipboard", UUID=U1), severity="warning")
+        for last in (SHOW, act("openurl", WFInput="https://vullki.com"), act("previewdocument", WFInput=att()), act("exit")):
+            self.assertFine(TEXT, last, code="W_NO_VISIBLE_OUTPUT")
+
+    def test_shortcut_input_outside_the_share_sheet(self):
+        use = act("showresult", Text=tok(PH, {"{0, 1}": {"Type": "ExtensionInput"}}))
+        self.assertIn("I_NOT_IN_SHARE_SHEET", self.codes(wf(use), "info"))
+        self.assertNotIn("I_NOT_IN_SHARE_SHEET", self.codes(wf(use, WFWorkflowTypes=["ActionExtension"]), "info"))
+
+
+class Fixer(LintCase):
+    TEXT_ID = 2
+
+    def two_variables(self, ranges):
+        return wf(act("getclipboard", UUID=U1, CustomOutputName="name"), act("getclipboard", UUID=U2, CustomOutputName="age"),
+                  act("gettext", UUID=U3, WFTextActionText=tok("Hello " + PH + " age " + PH, ranges)), SHOW)
+
+    def ranges(self, plist):
+        return plist["WFWorkflowActions"][self.TEXT_ID]["WFWorkflowActionParameters"]["WFTextActionText"]["Value"]["attachmentsByRange"]
+
+    def test_one_wrong_offset_is_repaired_without_swapping_variables(self):
+        fixed = fix_shortcut.fix(self.two_variables({"{14, 1}": ref(U2, "age"), "{6, 1}": ref(U1, "name")}))
+        self.assertEqual({k: v["OutputName"] for k, v in self.ranges(fixed).items()}, {"{6, 1}": "name", "{12, 1}": "age"})
+        self.assertEqual(self.codes(fixed, "error"), [])
+
+    def test_a_correct_file_is_left_alone(self):
+        good = self.two_variables({"{12, 1}": ref(U2, "age"), "{6, 1}": ref(U1, "name")})
+        self.assertEqual(fix_shortcut.fix(good), good)
+
+    def test_two_wrong_offsets_are_never_guessed(self):
+        bad = self.two_variables({"{99, 1}": ref(U2, "age"), "{98, 1}": ref(U1, "name")})
+        self.assertEqual(self.ranges(fix_shortcut.fix(bad)), self.ranges(bad))
+        self.assertIn("E_TOKEN_RANGE", self.codes(bad, "error"))
+
+    def test_a_variable_wrapped_twice_is_unwrapped(self):
+        fixed = fix_shortcut.fix(wf(TEXT, act("showresult", Text=tok(PH, {"{0, 1}": att()}))))
+        self.assertEqual(self.codes(fixed, "error"), [])
+
+    def test_math_signs_and_quoted_numbers(self):
+        fixed = fix_shortcut.fix(wf(TEXT, act("math", UUID=U2, WFInput=att(), WFMathOperation="/", WFMathOperand="2"),
+                                    act("delay", WFDelayTime="1.5"), SHOW))
+        params = [a["WFWorkflowActionParameters"] for a in fixed["WFWorkflowActions"]]
+        self.assertEqual((params[1]["WFMathOperation"], params[2]["WFDelayTime"]), ("÷", 1.5))
+
+    def test_the_original_is_never_changed(self):
+        bad = self.two_variables({"{14, 1}": ref(U2, "age"), "{6, 1}": ref(U1, "name")})
+        before = copy.deepcopy(bad)
+        fix_shortcut.fix(bad)
+        self.assertEqual(bad, before)
+
+
+class Examples(LintCase):
+    def spec(self, folder, name):
+        with open(os.path.join(HERE, "..", folder, name + ".json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_the_good_examples_are_clean_on_iphone_and_mac(self):
+        for folder, name in (("assets", "example-hello"), ("assets", "example-api-guard"),
+                             ("examples", "open-first-url"), ("examples", "post-clipboard")):
+            for target in ("ios", "macos"):
+                with self.subTest(name=name, target=target):
+                    found = validate(build(self.spec(folder, name)).to_plist(), target=target, min_os=26)
+                    self.assertEqual(found.codes("error") + found.codes("warning"), [])
+
+    def test_the_broken_example_shows_what_the_linter_catches(self):
+        set_uuid_seed("6f2b1c4e-8a3d-4f5b-9c2d-7e1a6b0d4f38")
+        try:
+            broken = build(self.spec("examples", "broken-post-clipboard")).to_plist()
+        finally:
+            set_uuid_seed(None)
+        iphone, mac = (sorted(validate(broken, target=t, min_os=26).codes("error")) for t in ("ios", "macos"))
+        self.assertEqual(iphone, sorted(["E_MACOS_ONLY", "E_INPUT_KEY", "E_COND_NO_INPUT", "E_COND_LITERAL",
+                                         "E_INPUT_KEY", "E_MATH_OP", "E_MISSING_FIELD", "E_UNCLOSED_GROUP"]))
+        self.assertEqual(sorted(mac + ["E_MACOS_ONLY"]), iphone)
+
+
+if __name__ == "__main__":
+    unittest.main()

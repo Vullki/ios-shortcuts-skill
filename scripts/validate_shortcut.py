@@ -1,50 +1,104 @@
 #!/usr/bin/env python3
-"""validate_shortcut.py — target- and OS-aware lint for unsigned .shortcut files.
+"""validate_shortcut.py — find what would break on the iPhone before the shortcut gets there.
 
-Usage:
-    py scripts/validate_shortcut.py file.shortcut
-    py scripts/validate_shortcut.py file.shortcut --target ios --min-os 26
-    py scripts/validate_shortcut.py file.shortcut --target macos --json
-    py scripts/validate_shortcut.py file.shortcut --fail-on-warning
+    python validate_shortcut.py "Say Hello.shortcut"                 # for iPhone and iPad
+    python validate_shortcut.py "Say Hello.shortcut" --target both   # for iPhone, then for Mac
+    python validate_shortcut.py "Say Hello.shortcut" --min-os 18     # has to run on iOS 18 too
 
-Exit code 0 = no errors (and no warnings with --fail-on-warning), 1 otherwise.
-Every finding carries a stable code (see references/lint-rules.md) so agents and
-CI can act on it without parsing prose.
+An error means part of the shortcut will not work on the device. A warning is worth
+a look. references/lint-rules.md explains every code. Signed files are read too.
 
-Checks: root shape, identifiers/parameters/UUIDs, platform gating (macOS-only,
-Apple-Intelligence and OS-27 actions), control-flow balance, condition literals,
-wrong action input keys, ASCII math operators, token-string UTF-16 offsets,
-dangling/forward output references, and missing visible output.
+Exit codes: 0 no errors, 1 errors (or warnings, with --fail-on-warning).
 """
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shortcut_lib import A, PLACEHOLDER, ShortcutFileError, load_shortcut  # noqa: E402
+from apple_actions import ACTIONS, CONDITIONS, closest, condition_code, field_kind  # noqa: E402
+from shortcut_lib import (  # noqa: E402
+    A, BLOCKS, BRACES_BELONG, COUNT, EACH, IF, LOOP_VARIABLE, MENU, PLACEHOLDER, UUID_RE, ShortcutFileError, is_number,
+    load_shortcut, references, utf16_len)
 
 try:  # keep UTF-8 printable on legacy Windows consoles (cp1252)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
-UUID_RE = re.compile(r"^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$")
-RANGE_RE = re.compile(r"^\{(\d+), (\d+)\}$")
-# Repeating-hex placeholder UUIDs (AAAAAAAA-…) that look valid but are fake.
-REPEATING_HEX_RE = re.compile(
-    r"^([0-9A-F])\1{7}-([0-9A-F])\2{3}-([0-9A-F])\3{3}-([0-9A-F])\4{3}-([0-9A-F])\5{11}$"
-)
+OLD_APP = 1000  # iOS converts what app versions below this (before iOS 13) wrote, so their fields look different
 
-CONTROL_IDS = {A + "conditional", A + "choosefrommenu", A + "repeat.count", A + "repeat.each"}
+MADE_UP_UUID_RE = re.compile(r"(.)\1{7}-(.)\2{3}-(.)\3{3}-(.)\4{3}-(.)\5{11}")
+RANGE_RE = re.compile(r"\{(\d+), (\d+)\}")
+NAME_IN_BRACES_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 
-# --- findings ---------------------------------------------------------------
+# Fields any action may carry.
+COMMON_FIELDS = {"UUID", "CustomOutputName", "GroupingIdentifier", "WFControlFlowMode", "ShowWhenRun", "AppIntentDescriptor"}
+# People empty a variable by setting it without an input.
+MAY_LACK_INPUT = {A + "setvariable", A + "appendvariable"}
+# An older field that does the job of a required one.
+STANDS_IN_FOR = {"WFWorkflow": "WFWorkflowName"}
+
+# Kind of field -> the shapes of value (see shape()) that exports from an iPhone hold there.
+TEXT = {"text", "text with variables", "text of one variable"}
+HOLDS = {
+    "text": TEXT, "date": TEXT, "text or variable": TEXT | {"a variable"},
+    "variable": {"a variable"},
+    "number": {"a number", "a variable", "text of one variable", "an amount"},
+    "bare number": {"a number", "a variable", "text of one variable"},
+    "number or text": {"a number", "text", "a variable", "text of one variable"},
+    "switch": {"true or false", "a number", "a variable"},
+    "dictionary": {"a dictionary"}, "list": {"a list"}, "quantity": {"an amount"},
+    "contacts": {"contacts", "a variable"},
+    "place": {"an object", "a variable", "text of one variable"},
+    "shortcut": {"an object", "a variable"}, "app": {"an object", "a variable", "a list"},
+}
+# Apple's code drops any other shape from these kinds of field, so the field arrives empty.
+STRICT = {"variable", "bare number", "switch", "dictionary", "contacts"}
+STRICT_PAIRS = {("text", "a variable"), ("number", "text with variables"), ("number or text", "text with variables")}
+REMEDY = {
+    "text": "Write text that contains the variable (WFTextTokenString).",
+    "date": "Write text that contains the variable (WFTextTokenString).",
+    "variable": "Put the text in a Text action first, then use the output of that action here.",
+    "number": "Write the number without quotes, or use a variable.",
+    "bare number": "Write the number without quotes, or use a variable.",
+    "number or text": "Write only the number, or only a variable.",
+    "switch": "Write true or false without quotes.",
+    "dictionary": "Write it as a WFDictionaryFieldValue.",
+    "contacts": "Write it as a WFContactFieldValue.",
+}
+
+# Condition codes that need something to compare with -> the fields that can hold it (any one group is enough).
+COMPARE_WITH = {
+    **dict.fromkeys((0, 1, 2, 3), (("WFNumberValue",), ("WFDate",), ("WFMeasurement",))),
+    **dict.fromkeys((8, 9, 99, 999), (("WFConditionalActionString",),)),
+    **dict.fromkeys((1000, 1001), (("WFDuration",),)),
+    1003: (("WFNumberValue", "WFAnotherNumber"), ("WFDate", "WFAnotherDate")),
+}
+COMPARISONS = ("WFConditionalActionString", "WFNumberValue", "WFDate", "WFEnumeration", "WFMeasurement")
+
+# Actions that only pass a value on. A shortcut that ends on one shows nothing.
+SHOWS_NOTHING = {A + name for name in (
+    "gettext number number.random math round calculateexpression statistics count list dictionary date adjustdate "
+    "format.date format.number gettimebetweendates getclipboard getvariable setvariable appendvariable getvalueforkey "
+    "setvalueforkey getitemfromlist getitemname getitemtype text.split text.combine text.replace text.changecase "
+    "text.match text.match.getgroup detect.text detect.link detect.number detect.date detect.dictionary url urlencode "
+    "base64encode hash getwebpagecontents getcurrentlocation getdevicedetails").split()}
+
+WORKFLOW_TYPES = {
+    "ActionExtension", "WFWorkflowTypeShowInSearch", "WFWorkflowTypeReceivesInputFromSearch", "ReceivesOnScreenContent",
+    "Watch", "WatchKit", "NCWidget", "MenuBar", "QuickActions", "Sleep"}
+INPUT_CLASSES = {"WF%sContentItem" % name for name in (
+    "App AppStoreApp Article AVAsset Contact Date DCMapsLink EmailAddress Folder GenericFile Image iTunesProduct "
+    "Location PDF PhoneNumber PhotoMedia RichText SafariWebPage String URL").split()}
+
 
 class Findings:
-    """Collects coded findings: (severity, code, message, action_index, action_id)."""
+    """What the check found: a list of errors, warnings and notes, each with a stable code."""
 
     def __init__(self):
         self.items = []
@@ -69,456 +123,381 @@ class Findings:
         return [f["code"] for f in self.items if severity is None or f["severity"] == severity]
 
 
-# --- condition / platform / input-key tables (references/lint-rules.md) -----
+# --- reading values ----------------------------------------------------------
 
-CONDITION_CODES = {
-    0: "is less than", 1: "is less than or equal to", 2: "is greater than",
-    3: "is greater than or equal to", 4: "is (string equals)", 5: "is not (string)",
-    8: "begins with", 9: "ends with", 99: "contains", 999: "does not contain",
-    100: "has any value", 101: "does not have any value", 1002: "is today", 1003: "is between",
-}
-STRING_CODES = {4, 5, 8, 9, 99, 999}
-NUMERIC_CODES = {0, 1, 2, 3}
-EXISTENCE_CODES = {100, 101}
-
-MACOS_ONLY_ACTIONS = {
-    A + "runshellscript", A + "runapplescript", A + "runjavascriptforautomation",
-    A + "getmacmodelname",
-}
-AI_ACTIONS = {
-    A + "askllm", A + "createimage", A + "adjusttoneoftext", A + "makelistfromtext",
-    A + "maketablefromtext", A + "proofreadtext", A + "rewritetext",
-    A + "summarizetext", A + "openvisualintelligence",
-}
-OS27_ACTIONS = {
-    A + "getstoredcontent", A + "setstoredcontent", A + "deletestoredcontent", A + "additemtolist",
-}
-
-# Action -> key(s) its main input/value may legitimately arrive under.
-ACTION_INPUT_KEYS = {
-    A + "text.replace": ["WFInput"], A + "replace": ["WFInput"],
-    A + "text.changecase": ["text"], A + "text.split": ["text"], A + "text.combine": ["text"],
-    A + "gettext": ["WFTextActionText"], A + "alert": ["WFAlertActionTitle"],
-    A + "notification": ["WFNotificationTitle"], A + "ask": ["WFAskActionPrompt"],
-    A + "setvariable": ["WFVariableName"], A + "getvariable": ["WFVariable"],
-    A + "count": ["WFCountType"], A + "openurl": ["WFInput", "WFURL"],
-    A + "url": ["WFURLActionURL"], A + "getclipboard": ["WFClipboardActionContent"],
-    A + "setclipboard": ["WFInput"], A + "openapp": ["WFAppName"],
-    A + "getvalueforkey": ["WFDictionaryKey"], A + "math": ["WFMathOperand"],
-    A + "choosefrommenu": ["WFMenuPrompt"], A + "choosefromlist": ["WFChooseFromListActionPrompt"],
-    A + "runworkflow": ["WFWorkflowName"], A + "comment": ["WFCommentActionText"],
-    A + "getwebpagecontents": ["WFURL"], A + "downloadurl": ["WFURL"],
-    A + "documentpicker.save": ["WFInput"], A + "file.append": ["WFInput"],
-    A + "speaktext": ["WFSpeakTextText"], A + "base64encode": ["WFInput"],
-}
-GENERIC_INPUT_KEYS = {"WFInput"}  # generic variable-picker key; never "misplaced"
-_SPECIFIC_OWNERS = {}
-for _act, _keys in ACTION_INPUT_KEYS.items():
-    for _k in _keys:
-        _SPECIFIC_OWNERS.setdefault(_k, []).append(_act)
-
-VARIABLE_INPUT_ACTIONS = {
-    A + "conditional", A + "repeat.each", A + "setclipboard", A + "setvariable",
-    A + "count", A + "getvalueforkey", A + "openurl", A + "base64encode", A + "text.replace",
-}
-
-VISIBLE_OUTPUT_ACTIONS = {
-    A + "showresult", A + "alert", A + "notification", A + "share",
-    A + "documentpicker.save", A + "file.append",
-}
-EMPTY_TEXT_KEYS = {
-    "WFTextActionText", "WFAlertActionTitle", "WFNotificationTitle", "WFAskActionPrompt",
-    "WFCommentActionText", "WFVariableName",
-}
-ICON_KEYS = {"WFWorkflowIconGlyphNumber", "WFWorkflowIconStartColor"}
-
-# Fields whose {placeholder} always means "a variable goes here". A brace left
-# as literal text in one of these is a placeholder that never got wired.
-INTERPOLATED_KEYS = {
-    "WFTextActionText", "WFAlertActionMessage", "WFNotificationActionBody", "Text",
-    "WFSendMessageContent", "WFRequestBody", "WFURL", "WFURLActionURL",
-}
-LITERAL_PLACEHOLDER_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
+def shape(value):
+    """What a field holds, in words."""
+    if isinstance(value, bool):
+        return "true or false"
+    if is_number(value):
+        return "a number"
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, list):
+        return "a list"
+    kind = value.get("WFSerializationType") if isinstance(value, dict) else None
+    if kind == "WFTextTokenString":
+        return "text of one variable" if text_of(value) == PLACEHOLDER else "text with variables"
+    return {"WFTextTokenAttachment": "a variable", "WFDictionaryFieldValue": "a dictionary",
+            "WFContactFieldValue": "contacts", "WFQuantityFieldValue": "an amount"}.get(kind, "an object")
 
 
-# --- traversal helpers -------------------------------------------------------
-
-def utf16_char_at(s: str, offset: int) -> str:
-    """Char at a UTF-16 code-unit offset ('?' when the offset splits a surrogate pair)."""
-    raw = s.encode("utf-16-le")
-    chunk = raw[offset * 2: offset * 2 + 2]
-    try:
-        return chunk.decode("utf-16-le")
-    except UnicodeDecodeError:
-        return "?"
+def text_of(value):
+    """The characters of a text field, or None when it holds something else."""
+    if isinstance(value, dict) and value.get("WFSerializationType") == "WFTextTokenString":
+        value = value["Value"].get("string") if isinstance(value.get("Value"), dict) else None
+    return value if isinstance(value, str) else None
 
 
-def placeholder_offsets(s: str) -> list:
-    """UTF-16 offsets of every U+FFFC placeholder in s."""
-    offs, off = [], 0
-    for ch in s:
-        if ch == PLACEHOLDER:
-            offs.append(off)
-        off += 2 if ord(ch) > 0xFFFF else 1
-    return offs
-
-
-def walk(obj, fn):
-    if isinstance(obj, dict):
-        fn(obj)
-        for v in obj.values():
-            walk(v, fn)
-    elif isinstance(obj, list):
-        for v in obj:
-            walk(v, fn)
-
-
-def collect_refs(obj, out):
-    """Every attachment reference dict (Type/ActionOutput/Variable/…)."""
-    if isinstance(obj, dict):
-        t = obj.get("WFSerializationType")
-        if t == "WFTextTokenAttachment" and isinstance(obj.get("Value"), dict):
-            out.append(obj["Value"])
-            return  # do not double-descend into reference payloads
-        if t == "WFTextTokenString":
-            abr = obj.get("Value", {})
-            abr = abr.get("attachmentsByRange") if isinstance(abr, dict) else None
-            if isinstance(abr, dict):
-                for ref in abr.values():
-                    if isinstance(ref, dict):
-                        out.append(ref)
+def token_strings(value, path=""):
+    """Every text with variables inside a value, with the path that leads to it."""
+    if isinstance(value, dict):
+        if value.get("WFSerializationType") == "WFTextTokenString":
+            yield path, value
             return
-        for v in obj.values():
-            collect_refs(v, out)
-    elif isinstance(obj, list):
-        for v in obj:
-            collect_refs(v, out)
+        for key, inner in value.items():
+            yield from token_strings(inner, "%s.%s" % (path, key) if path else key)
+    elif isinstance(value, list):
+        for n, inner in enumerate(value):
+            yield from token_strings(inner, "%s[%d]" % (path, n))
 
 
-def collect_token_strings(obj, out, path=""):
-    if isinstance(obj, dict):
-        if obj.get("WFSerializationType") == "WFTextTokenString":
-            out.append((path, obj))
-            return
-        for k, v in obj.items():
-            collect_token_strings(v, out, "%s.%s" % (path, k) if path else k)
-    elif isinstance(obj, list):
-        for i, v in enumerate(obj):
-            collect_token_strings(v, out, "%s[%d]" % (path, i))
+def placeholder_offsets(text):
+    """Where the variables sit in a text, counted the way iOS counts (UTF-16: an emoji is 2)."""
+    return [utf16_len(text[:n]) for n, char in enumerate(text) if char == PLACEHOLDER]
 
 
-# --- the linter ---------------------------------------------------------------
+def name_of(ident):
+    return (ACTIONS.get(ident) or {}).get("name") or ident
 
-def validate(plist, target="ios", min_os=26):
-    """Return a Findings object for a WFWorkflow plist dict.
 
-    target: 'ios' | 'macos' | 'both'. min_os: minimum OS major version (26 default).
-    """
+# --- the checks --------------------------------------------------------------
+
+def validate(plist, target="ios", min_os=None):
+    """Check a shortcut for a target ('ios' or 'macos') and, if given, the oldest OS version it has to run on."""
     f = Findings()
     if not isinstance(plist, dict):
-        f.error("E_ROOT", "Root of the file is not a dictionary — this is not a Shortcuts workflow plist.")
+        f.error("E_ROOT", "This is not a shortcut: the file holds no dictionary.")
         return f
-    actions = plist.get("WFWorkflowActions")
-    if not isinstance(actions, list):
-        f.error("E_NO_ACTIONS", "Missing WFWorkflowActions array. The file has no actions at all.")
+    if not isinstance(plist.get("WFWorkflowActions"), list):
+        f.error("E_NO_ACTIONS", "This is not a shortcut: it has no WFWorkflowActions list.")
         return f
-    if not actions:
-        f.warn("W_EMPTY", "The shortcut contains zero actions — it will do nothing when run.")
-
-    # top level
-    if not plist.get("WFWorkflowName"):
-        f.warn("W_NO_NAME", "WFWorkflowName missing — the file name becomes the shortcut name on import.")
-    if not plist.get("WFWorkflowClientVersion") and not plist.get("WFWorkflowClientRelease"):
-        f.warn("W_NO_CLIENT_VERSION", "No WFWorkflowClientVersion/Release. Shortcuts may re-save it on first open.")
-    icon = plist.get("WFWorkflowIcon")
-    if not isinstance(icon, dict):
-        f.warn("W_NO_ICON", "No WFWorkflowIcon set — the shortcut gets a generic icon.")
-    else:
-        if icon.get("WFWorkflowIconGlyphNumber") is None:
-            f.warn("W_ICON_GLYPH", "WFWorkflowIcon is missing WFWorkflowIconGlyphNumber.")
-        if icon.get("WFWorkflowIconStartColor") is None:
-            f.warn("W_ICON_COLOR", "WFWorkflowIcon is missing WFWorkflowIconStartColor.")
-        unknown_icon_keys = [k for k in icon if k not in ICON_KEYS]
-        if unknown_icon_keys:
-            f.error("E_ICON_KEYS", "WFWorkflowIcon contains unknown key(s) %s. The icon keys must be WFWorkflowIconGlyphNumber and WFWorkflowIconStartColor — a friendly key like 'glyph' or 'color' is not a valid plist key and the icon silently renders as a generic one."
-                    % ", ".join(repr(k) for k in sorted(unknown_icon_keys)))
-    if not plist.get("WFWorkflowInputContentItemClasses"):
-        f.note("I_NO_INPUT_CLASSES", "No WFWorkflowInputContentItemClasses — the shortcut declares no accepted input types.")
-    if "WFWorkflowTypes" in plist and not isinstance(plist.get("WFWorkflowTypes"), list):
-        f.warn("W_TYPES_SHAPE", "WFWorkflowTypes should be an array.")
-    if "WFQuickActionSurfaces" in plist and not isinstance(plist.get("WFQuickActionSurfaces"), list):
-        f.warn("W_SURFACES_SHAPE", "WFQuickActionSurfaces should be an array.")
-    mc = plist.get("WFWorkflowMinimumClientVersion")
-    if isinstance(mc, int) and not isinstance(mc, bool) and mc >= 1100:
-        f.note("I_SIGNED_IMPORT", "WFWorkflowMinimumClientVersion >= 1100 targets iOS 15+, where importing "
-                                  "a file requires a SIGNED (AEA1) .shortcut — use scripts/sign_shortcut.py "
-                                  "or share via an iCloud link.")
-
-    uuids = {}            # uuid -> action index
-    groups = {}           # GroupingIdentifier -> members [(index, ident, mode)]
-    for i, act in enumerate(actions):
-        where = "action[%d]" % i
-        if not isinstance(act, dict):
-            f.error("E_BAD_ACTION", "%s is not a dict." % where, i)
-            continue
-        ident = act.get("WFWorkflowActionIdentifier")
-        params = act.get("WFWorkflowActionParameters")
-        if not isinstance(ident, str) or not ident:
-            f.error("E_NO_IDENTIFIER", "%s is missing WFWorkflowActionIdentifier." % where, i)
-            ident = ""
-        if params is None:
-            f.warn("W_NO_PARAMS", "%s (%s) has no WFWorkflowActionParameters dictionary." % (where, ident), i, ident or None)
-            params = {}
-        if not isinstance(params, dict):
-            f.error("E_BAD_PARAMS", "%s (%s) WFWorkflowActionParameters is not a dictionary." % (where, ident), i, ident or None)
-            continue
-
-        # UUID hygiene
-        u = params.get("UUID")
-        if u is not None:
-            if not isinstance(u, str) or not UUID_RE.match(u):
-                f.error("E_BAD_UUID", '%s (%s) UUID %r is not an uppercase 8-4-4-4-12 hex string.' % (where, ident, u), i, ident)
-            elif REPEATING_HEX_RE.match(u):
-                f.error("E_PLACEHOLDER_UUID", '%s (%s) UUID %r is a repeating-hex placeholder, not a real generated UUID.' % (where, ident, u), i, ident)
-            elif u in uuids:
-                f.error("E_DUPLICATE_UUID", '%s (%s) UUID %s is already used by action[%d]. Every action needs a unique UUID.' % (where, ident, u, uuids[u]), i, ident)
-            else:
-                uuids[u] = i
-
-        # platform gating
-        if target == "ios" and ident in MACOS_ONLY_ACTIONS:
-            f.error("E_MACOS_ONLY", '"%s" only exists on macOS. This shortcut will fail on iPhone/iPad.' % ident, i, ident)
-        if target == "ios" and ident in AI_ACTIONS:
-            f.warn("W_AI_DEVICE", '"%s" needs an Apple Intelligence device (iPhone 15 Pro or later). Older devices cannot run it.' % ident, i, ident)
-        if min_os < 27 and ident in OS27_ACTIONS:
-            f.error("E_OS27_ACTION", '"%s" requires OS 27 or later, but the target is OS %s.' % (ident, min_os), i, ident)
-        if ident and not ident.startswith(A):
-            f.warn("W_FOREIGN_IDENTIFIER", 'Identifier %r is not a standard is.workflow.actions.* id. Third-party App Intent actions are valid but cannot be validated here.' % ident, i, ident)
-        if ident == A + "input":
-            f.warn("W_LEGACY_INPUT", "%s uses is.workflow.actions.input — prefer an ExtensionInput attachment for share-sheet input." % where, i, ident)
-
-        # control flow bookkeeping
-        mode = params.get("WFControlFlowMode")
-        if mode is not None and (not isinstance(mode, int) or isinstance(mode, bool)):
-            f.error("E_MODE_TYPE", '%s (%s) WFControlFlowMode must be an <integer>, got %r.' % (where, ident, mode), i, ident)
-        gid = params.get("GroupingIdentifier")
-        if ident in CONTROL_IDS:
-            if not isinstance(gid, str) or not gid:
-                f.error("E_GROUPING_ID", "%s (%s) control-flow action missing GroupingIdentifier." % (where, ident), i, ident)
-        if isinstance(gid, str) and gid:
-            groups.setdefault(gid, []).append((i, ident, mode))
-
-        # conditions
-        if ident == A + "conditional" and mode == 0:
-            code = params.get("WFCondition")
-            if code is not None and not isinstance(code, int):
-                f.warn("W_CONDITION_STRING", 'WFCondition is the string %r. Use an integer operator code (%s) — string names may import but degrade at runtime.' % (code, ", ".join(str(c) for c in CONDITION_CODES)), i, ident)
-            elif isinstance(code, int) and code not in CONDITION_CODES:
-                f.warn("W_UNKNOWN_CONDITION", "WFCondition code %s is not a documented operator code (see references/lint-rules.md)." % code, i, ident)
-            if "WFConditions" not in params and not params.get("WFInput"):
-                f.error("E_COND_NO_INPUT", "If action (WFControlFlowMode 0) has no WFInput. Every condition needs an explicit input variable.", i, ident)
-            if isinstance(code, int):
-                needed = "WFConditionalActionString" if code in STRING_CODES else "WFNumberValue" if code in NUMERIC_CODES else None
-                if needed and params.get(needed) is None:
-                    f.error("E_COND_LITERAL", 'Condition "%s" (code %s) requires %s, which is missing.' % (CONDITION_CODES.get(code, "?"), code, needed), i, ident)
-                if code in EXISTENCE_CODES and (params.get("WFConditionalActionString") is not None or params.get("WFNumberValue") is not None):
-                    f.warn("W_COND_EXTRA_LITERAL", 'Condition "%s" (code %s) takes no literal value, but one is set.' % (CONDITION_CODES[code], code), i, ident)
-            if "WFConditions" in params and "WFCondition" in params:
-                f.warn("W_MIXED_CONDITIONS", "This action has both WFConditions and top-level WFCondition. Do not mix the two patterns.", i, ident)
-
-        # math operators — ASCII / and * silently render as + in Shortcuts
-        if ident == A + "math":
-            op = params.get("WFMathOperation")
-            if op in ("*", "/"):
-                want = "× (U+00D7)" if op == "*" else "÷ (U+00F7)"
-                f.error("E_MATH_OP", 'WFMathOperation %r is wrong — Shortcuts expects %s. ASCII operators silently render as "+".' % (op, want), i, ident)
-            operand = params.get("WFMathOperand")
-            if operand is not None and not isinstance(operand, (str, int, float)):
-                f.warn("W_MATH_OPERAND", "WFMathOperand should be a plain literal string, not a wrapped dict.", i, ident)
-
-        # wrong input key → imports cleanly, shows an empty field at runtime
-        accepted = ACTION_INPUT_KEYS.get(ident)
-        if accepted:
-            has_accepted = any(params.get(k) is not None for k in accepted)
-            misplaced = []
-            for k in params:
-                if k in accepted or k in GENERIC_INPUT_KEYS:
-                    continue
-                owners = _SPECIFIC_OWNERS.get(k)
-                if owners and ident not in owners:
-                    misplaced.append((k, owners[0]))
-            if not has_accepted and misplaced:
-                key, owner = misplaced[0]
-                f.error("E_INPUT_KEY", '"%s" should take "%s" but has "%s" instead (that key belongs to %s). It will import but show an empty field.' % (ident, '" or "'.join(accepted), key, owner), i, ident)
-
-        # actions that need a wired input
-        if ident in VARIABLE_INPUT_ACTIONS and mode in (None, 0):
-            has_input = any(params.get(k) is not None for k in
-                            ("WFInput", "WFVariable", "WFTextActionText", "text", "WFURL", "WFURLActionURL"))
-            if not has_input and not params.get("CustomOutputName"):
-                f.warn("W_NO_INPUT", '"%s" has no input wired and no CustomOutputName — it will likely operate on an empty value.' % ident, i, ident)
-
-        # empty required text + blank location payloads
-        for k, v in params.items():
-            if v == "" and k in EMPTY_TEXT_KEYS:
-                f.warn("W_EMPTY_FIELD", 'Parameter "%s" is an empty string.' % k, i, ident)
-        for k in ("WFLocation", "WFWeatherCustomLocation", "WFWeatherLocation"):
-            v = params.get(k)
-            if isinstance(v, str) and v.strip() == "":
-                f.error("E_EMPTY_LOCATION", "%s is blank. Location parameters must reference a real location output." % k, i, ident)
-            elif isinstance(v, dict) and v.get("WFSerializationType") == "WFTextTokenString":
-                s = v.get("Value", {})
-                s = s.get("string") if isinstance(s, dict) else None
-                if isinstance(s, str) and s.strip() == "":
-                    f.error("E_EMPTY_LOCATION", "%s points at an empty string." % k, i, ident)
-
-        # token strings: ranges must land exactly on U+FFFC placeholders (UTF-16)
-        toks = []
-        collect_token_strings(params, toks, "%s.parameters" % where)
-        for path, tok in toks:
-            val = tok.get("Value")
-            if not isinstance(val, dict):
-                f.error("E_TOKEN_RANGE", "Token string at %s has a non-dict Value." % path, i, ident)
-                continue
-            s, abr = val.get("string"), val.get("attachmentsByRange")
-            if not isinstance(s, str) or not isinstance(abr, dict):
-                f.error("E_TOKEN_RANGE", "Token string at %s is missing string/attachmentsByRange." % path, i, ident)
-                continue
-            offs = placeholder_offsets(s)
-            bad = []
-            if len(abr) != len(offs):
-                bad.append("has %d attachment range(s) but %d placeholder character(s)" % (len(abr), len(offs)))
-            for key in abr:
-                m = RANGE_RE.match(key)
-                if not m:
-                    bad.append("%r is not a '{start, length}' key" % key)
-                    continue
-                start, length = int(m.group(1)), int(m.group(2))
-                if length != 1:
-                    bad.append("range %r length must be 1" % key)
-                if start not in offs:
-                    bad.append("range %r points at UTF-16 offset %d, which is not a placeholder (placeholders at %s)"
-                               % (key, start, ", ".join(str(o) for o in offs) or "none"))
-            if bad:
-                f.error("E_TOKEN_RANGE", "Token string at %s: %s." % (path, "; ".join(bad)), i, ident)
-            if PLACEHOLDER in s and not abr:
-                f.warn("W_TOKEN_NO_ATTACH", "Token string at %s contains U+FFFC but attachmentsByRange is empty." % path, i, ident)
-            # the attachment must agree with the action that produced it
-            for ref in abr.values():
-                if not isinstance(ref, dict) or ref.get("Type") != "ActionOutput":
-                    continue
-                out_uuid = ref.get("OutputUUID")
-                if not out_uuid or out_uuid not in uuids:
-                    continue  # dangling refs are reported separately
-                producer = actions[uuids[out_uuid]]
-                p_params = producer.get("WFWorkflowActionParameters") or {}
-                produced_name = p_params.get("CustomOutputName")
-                used_name = ref.get("OutputName")
-                if produced_name and used_name and produced_name != used_name:
-                    f.error("E_TOKEN_REF", 'Token string at %s references action[%d] but calls its output %r; that action produces %r. The attachment points at the wrong output.'
-                            % (path, uuids[out_uuid], used_name, produced_name), i, ident)
-
-        # a {placeholder} left as literal text in an interpolated field
-        for k, v in params.items():
-            if k in INTERPOLATED_KEYS and isinstance(v, str):
-                m = LITERAL_PLACEHOLDER_RE.search(v)
-                if m:
-                    f.warn("W_LITERAL_PLACEHOLDER", 'Parameter "%s" contains %s as literal text. A {placeholder} must be a WFTextTokenString with an attachment, otherwise the device shows the braces literally.'
-                            % (k, m.group(0)), i, ident)
-
-    # control-flow balance AND nesting: blocks must nest, not cross.
-    # A stack is the only way to see crossing blocks — per-group counting
-    # cannot tell "g1 opens, g2 opens, g1 closes" from two independent blocks.
-    stack = []  # [(gid, index, ident)]
-    for i, act in enumerate(actions):
-        if not isinstance(act, dict):
-            continue
-        params = act.get("WFWorkflowActionParameters")
-        if not isinstance(params, dict):
-            continue
-        ident = act.get("WFWorkflowActionIdentifier") or ""
-        mode = params.get("WFControlFlowMode")
-        gid = params.get("GroupingIdentifier")
-        if not isinstance(mode, int) or isinstance(mode, bool):
-            continue
-        if not isinstance(gid, str) or not gid:
-            continue
-        if mode == 0:
-            stack.append((gid, i, ident))
-        elif mode == 1:
-            if not any(s[0] == gid for s in stack):
-                f.error("E_ORPHAN_BRANCH", 'action[%d] is an Otherwise/menu case for group "%s", but no open block with that identifier exists.' % (i, gid), i, ident)
-            elif stack[-1][0] != gid:
-                f.error("E_GROUP_NESTING", 'action[%d] branches on group "%s", but the innermost open block is "%s". A branch must belong to the block that encloses it.' % (i, gid, stack[-1][0]), i, ident)
-        elif mode == 2:
-            if not stack:
-                f.error("E_ORPHAN_END", 'action[%d] closes group "%s", but no control-flow block is open.' % (i, gid), i, ident)
-            elif stack[-1][0] != gid:
-                if any(s[0] == gid for s in stack):
-                    f.error("E_GROUP_NESTING", 'action[%d] closes group "%s" while group "%s" is still open. Control-flow blocks must nest — close the inner block first.' % (i, gid, stack[-1][0]), i, ident)
-                else:
-                    f.error("E_ORPHAN_END", 'action[%d] closes group "%s", which was never opened.' % (i, gid), i, ident)
-            else:
-                stack.pop()
-    for gid, idx, ident in stack:
-        f.error("E_UNCLOSED_GROUP", 'Control-flow group "%s" opens at action[%d] but never closes. Add a matching end action with the same GroupingIdentifier.' % (gid, idx), idx, ident)
-
-    # per-group checks the stack cannot express
-    for gid, members in groups.items():
-        starts = [m for m in members if m[2] == 0]
-        if len(starts) > 1:
-            f.warn("W_GROUP_MULTI", 'Control-flow group "%s" has %d openers.' % (gid, len(starts)), starts[1][0], starts[1][1])
-        opener_ids = {m[1] for m in members if m[2] == 0}
-        for idx, mid, _mode in members:
-            if _mode == 2 and opener_ids and mid not in opener_ids:
-                f.error("E_GROUP_ID_MISMATCH", "action[%d] end-block identifier %s does not match the block opener %s." % (idx, mid, "/".join(sorted(opener_ids))), idx, mid)
-
-    # references: dangling + forward
-    index_of = dict(uuids)
-    for i, act in enumerate(actions):
-        if not isinstance(act, dict):
-            continue
-        params = act.get("WFWorkflowActionParameters")
-        if not isinstance(params, dict):
-            continue
-        refs = []
-        collect_refs(params, refs)
-        for ref in refs:
-            if not isinstance(ref, dict) or ref.get("Type") != "ActionOutput":
-                continue
-            target_uuid = ref.get("OutputUUID")
-            if not target_uuid:
-                continue
-            if target_uuid not in index_of:
-                f.error("E_DANGLING_REF", "action[%d] references OutputUUID %s, which no action in this shortcut declares." % (i, target_uuid), i, act.get("WFWorkflowActionIdentifier"))
-            elif index_of[target_uuid] > i:
-                f.warn("W_FORWARD_REF", "action[%d] references output of action[%d], which runs AFTER it. The value will be empty when this action runs." % (i, index_of[target_uuid]), i, act.get("WFWorkflowActionIdentifier"))
-
-    # unused outputs (info only — comments and terminal actions are fine)
-    referenced = set()
-    all_refs = []
-    collect_refs({"WFWorkflowActions": actions}, all_refs)
-    for ref in all_refs:
-        if isinstance(ref, dict) and ref.get("Type") == "ActionOutput" and ref.get("OutputUUID"):
-            referenced.add(ref["OutputUUID"])
-    for i, act in enumerate(actions):
-        if not isinstance(act, dict):
-            continue
-        params = act.get("WFWorkflowActionParameters")
-        if isinstance(params, dict):
-            u = params.get("UUID")
-            if u and u not in referenced:
-                f.note("I_UNUSED_OUTPUT", "action[%d] (%s) produces output that nothing references." % (i, act.get("WFWorkflowActionIdentifier")), i, act.get("WFWorkflowActionIdentifier"))
-
-    # visible output: ending on a data action reads as "it did nothing"
-    if actions and isinstance(actions[-1], dict):
-        last = actions[-1]
-        last_id = last.get("WFWorkflowActionIdentifier", "")
-        last_params = last.get("WFWorkflowActionParameters") or {}
-        if last_id not in VISIBLE_OUTPUT_ACTIONS and last_params.get("WFControlFlowMode") != 2:
-            f.warn("W_NO_VISIBLE_OUTPUT", 'The shortcut ends with "%s", which produces a value but shows nothing to the user. End with Show Content (showresult), Show Alert, or Show Notification so running it has visible feedback.' % (last_id or "?"), len(actions) - 1, last_id or None)
+    check_root(f, plist)
+    actions = list(readable_actions(f, plist["WFWorkflowActions"]))
+    version = re.match(r"\d+", str(plist.get("WFWorkflowClientVersion") or ""))
+    old = bool(version) and int(version.group()) < OLD_APP
+    checks_device = any(ident == A + "getdevicedetails" or any(ref["Type"] == "DeviceDetails" for ref in references(params))
+                        for _, ident, params in actions)
+    for index, ident, params in actions:
+        check_platform(f, index, ident, target, min_os, checks_device)
+        if ident in ACTIONS and not old:
+            check_fields(f, index, ident, params)
+            if ident == IF and params.get("WFControlFlowMode") == 0:
+                check_condition(f, index, ident, params)
+        check_texts(f, index, ident, params)
+    check_blocks(f, actions)
+    check_references(f, actions, old)
+    check_input(f, plist, actions)
+    check_ending(f, actions)
     return f
 
+
+def check_root(f, plist):
+    if not plist["WFWorkflowActions"]:
+        f.warn("W_EMPTY", "The shortcut has no actions, so it does nothing.")
+    if not plist.get("WFWorkflowClientVersion"):
+        f.warn("W_NO_CLIENT_VERSION", "WFWorkflowClientVersion is missing, so iOS cannot tell which app version wrote the file.")
+    icon = plist.get("WFWorkflowIcon")
+    if not isinstance(icon, dict):
+        f.warn("W_NO_ICON", "WFWorkflowIcon is missing, so the shortcut gets a plain icon.")
+    else:
+        for key, code in (("WFWorkflowIconGlyphNumber", "W_ICON_GLYPH"), ("WFWorkflowIconStartColor", "W_ICON_COLOR")):
+            if not is_number(icon.get(key)):
+                f.warn(code, "WFWorkflowIcon has no %s number, so iOS picks one." % key)
+        unknown = sorted(k for k in icon if not str(k).startswith("WFWorkflowIcon"))
+        if unknown:
+            f.warn("W_ICON_KEYS", "WFWorkflowIcon holds %s, which iOS ignores. Its keys are WFWorkflowIconGlyphNumber and "
+                                  "WFWorkflowIconStartColor." % listed(unknown))
+    for key, known in (("WFWorkflowTypes", WORKFLOW_TYPES), ("WFWorkflowInputContentItemClasses", INPUT_CLASSES)):
+        values = plist.get(key, [])
+        if not isinstance(values, list):
+            f.warn("W_ROOT_LIST", "%s has to be a list." % key)
+            continue
+        for value in values:
+            if value not in known:
+                f.warn("W_UNKNOWN_TYPE", "%s holds %r, which no shortcut from the app uses.%s" % (key, value, did_you_mean(value, known)))
+
+
+def readable_actions(f, actions):
+    for index, action in enumerate(actions):
+        if not isinstance(action, dict):
+            f.error("E_BAD_ACTION", "This action is not a dictionary.", index)
+            continue
+        ident, params = action.get("WFWorkflowActionIdentifier"), action.get("WFWorkflowActionParameters", {})
+        if not isinstance(ident, str) or not ident:
+            f.error("E_NO_IDENTIFIER", "This action has no WFWorkflowActionIdentifier.", index)
+        elif not isinstance(params, dict):
+            f.error("E_BAD_PARAMS", "WFWorkflowActionParameters is not a dictionary.", index, ident)
+        else:
+            yield index, ident, params
+
+
+def check_platform(f, index, ident, target, min_os, checks_device):
+    action = ACTIONS.get(ident)
+    if action is None:
+        if ident.startswith(A):
+            real = closest(ident)
+            f.error("E_UNKNOWN_ACTION", "Shortcuts has no such action. %s" % (
+                "Did you mean %s (%s)?" % (real, name_of(real)) if real else "Look for the right one with find_action.py."), index, ident)
+        else:
+            f.note("I_APP_ACTION", "This action comes with an app or a part of the system that the device needs to have. "
+                                   "Its fields are not checked here.", index, ident)
+        return
+    if action.get("mac") and target == "ios":
+        if checks_device:
+            f.warn("W_MACOS_ONLY", "This action only works on a Mac. Make sure the device check keeps the iPhone away from it.", index, ident)
+        else:
+            f.error("E_MACOS_ONLY", "This action only works on a Mac; on iPhone and iPad the shortcut stops here.", index, ident)
+    if action.get("os") and (min_os is None or min_os < action["os"]):
+        needs = "This action needs iOS, iPadOS or macOS %d or later." % action["os"]
+        if min_os is None:
+            f.warn("W_OS27_ACTION", needs, index, ident)
+        else:
+            f.error("E_OS27_ACTION", "%s The shortcut has to run on version %d." % (needs, min_os), index, ident)
+    if action.get("ai"):
+        f.warn("W_AI_DEVICE", "This action needs Apple Intelligence turned on: iPhone 15 Pro or later, or an iPad or Mac with M1 or later.",
+               index, ident)
+
+
+def check_fields(f, index, ident, params):
+    action, name = ACTIONS[ident], name_of(ident)
+    fields = action["fields"]
+    unknown = [k for k in params if not (k in fields or k in COMMON_FIELDS or k in action.get("also", ())
+                                         or k.startswith(("Show-", "IntentApp")))]
+    needs = action.get("needs", []) if params.get("WFControlFlowMode") in (None, 0) else []
+    missing = [k for k in needs if k not in params and STANDS_IN_FOR.get(k) not in params]
+    if missing and unknown:
+        f.error("E_INPUT_KEY", "%s has no field %s, and its %s is missing, so the action arrives empty."
+                % (name, listed(unknown), listed(missing)), index, ident)
+    elif missing == ["WFInput"] and ident in MAY_LACK_INPUT:
+        f.warn("W_NO_INPUT", "%s has no input, so it stores nothing." % name, index, ident)
+    elif missing:
+        f.error("E_MISSING_FIELD", "%s needs %s." % (name, listed(missing)), index, ident)
+    else:
+        for key in unknown:
+            f.warn("W_UNKNOWN_FIELD", "%s has no field %r, so iOS ignores it.%s" % (name, key, did_you_mean(key, fields)), index, ident)
+    for key, value in params.items():
+        kind = field_kind(ident, key)
+        if kind is None:
+            continue
+        text = text_of(value)
+        if kind == "place" and text is not None and not text.strip():
+            f.error("E_EMPTY_LOCATION", "%r is blank. Give it a variable that holds a location." % key, index, ident)
+        elif isinstance(kind, list):
+            check_choice(f, index, ident, key, value, kind)
+        elif shape(value) not in HOLDS.get(kind, {shape(value)}):
+            check_shape(f, index, ident, key, shape(value), kind)
+        elif text == "" and key in needs:
+            f.warn("W_EMPTY_FIELD", "%r is empty." % key, index, ident)
+        left = NAME_IN_BRACES_RE.search(text) if text and key not in BRACES_BELONG else None
+        if left:
+            f.warn("W_LITERAL_PLACEHOLDER", "%r shows the characters %s, not the value of a variable." % (key, left.group()), index, ident)
+
+
+def listed(words):
+    return " and ".join(map(repr, words))
+
+
+def did_you_mean(word, known):
+    near = difflib.get_close_matches(str(word), known, n=1)
+    return " Did you mean %r?" % near[0] if near else ""
+
+
+def check_choice(f, index, ident, key, value, choices):
+    if ident == A + "math" and value in ("*", "/"):
+        f.error("E_MATH_OP", "Shortcuts does not know the sign %r and adds instead. Write %r." % (value, {"*": "×", "/": "÷"}[value]),
+                index, ident)
+    elif isinstance(value, str) and value not in choices:
+        f.warn("W_UNKNOWN_CHOICE", "%r is not a choice the app offers for %r. It offers: %s." % (value, key, ", ".join(choices)), index, ident)
+
+
+def check_shape(f, index, ident, key, found, kind):
+    takes = {"bare number": "a number", "number": "a number", "number or text": "a number", "variable": "a variable",
+             "text or variable": "text", "switch": "true or false", "quantity": "an amount"}.get(kind, kind)
+    if kind in STRICT or (kind, found) in STRICT_PAIRS:
+        f.error("E_FIELD_SHAPE", "%r holds %s but takes %s, so it is empty on the device. %s" % (key, found, takes, REMEDY[kind]),
+                index, ident)
+    else:
+        f.warn("W_FIELD_SHAPE", "%r holds %s but takes %s. No shortcut from the app looks like this, so iOS may ignore it. %s"
+               % (key, found, takes, REMEDY.get(kind, "Look the field up with find_action.py.")), index, ident)
+
+
+def check_condition(f, index, ident, params):
+    if "WFConditions" in params:  # several conditions in one If: the app writes them in a shape of their own
+        return
+    subject, code = params.get("WFInput"), params.get("WFCondition")
+    if not subject:
+        f.error("E_COND_NO_INPUT", "This If has no input (WFInput), so there is nothing to test.", index, ident)
+    elif not (isinstance(subject, dict) and subject.get("Type") == "Variable" and isinstance(subject.get("Variable"), dict)):
+        f.error("E_COND_INPUT", 'WFInput of an If has to be {"Type": "Variable", "Variable": <the variable>}. Without that wrapper the '
+                                'If has no input.', index, ident)
+    if not isinstance(code, int) or isinstance(code, bool):
+        number = condition_code(code) if isinstance(code, str) else None
+        f.error("E_COND_CODE", "WFCondition has to be a number%s." % (
+            ", and %r is %d" % (code, number) if number is not None else ", for example 100 (has any value)"), index, ident)
+    elif code not in CONDITIONS:
+        f.warn("W_UNKNOWN_CONDITION", "WFCondition %d is not a comparison this check knows." % code, index, ident)
+    elif code in COMPARE_WITH and not any(all(k in params for k in group) for group in COMPARE_WITH[code]):
+        f.error("E_COND_LITERAL", "This If tests whether the input %s, but %s is missing."
+                % (CONDITIONS[code], " or ".join(" with ".join(group) for group in COMPARE_WITH[code])), index, ident)
+    elif code in (4, 5) and not any(k in params for k in COMPARISONS):
+        f.warn("W_COND_NO_VALUE", "This If tests whether the input %s something, but nothing is given to compare with. "
+                                  "\"Is empty\" is 101 and \"is not empty\" is 100." % CONDITIONS[code], index, ident)
+
+
+def check_texts(f, index, ident, params):
+    for path, token in token_strings(params):
+        value = token.get("Value")
+        text = value.get("string") if isinstance(value, dict) else None
+        ranges = (value.get("attachmentsByRange") or {}) if isinstance(value, dict) else None
+        if not isinstance(text, str) or not isinstance(ranges, dict):
+            f.error("E_TOKEN_RANGE", "The text in %s has no readable string and attachmentsByRange." % path, index, ident)
+            continue
+        expected = {"{%d, 1}" % offset for offset in placeholder_offsets(text)}
+        if set(ranges) != expected:
+            f.error("E_TOKEN_RANGE", "The text in %s has its variables at %s, but attachmentsByRange lists %s."
+                    % (path, ", ".join(sorted(expected)) or "no place", ", ".join(sorted(ranges)) or "none"), index, ident)
+        if any(isinstance(ref, dict) and "WFSerializationType" in ref for ref in ranges.values()):
+            f.error("E_TOKEN_NESTED", "A variable in the text in %s is wrapped twice. attachmentsByRange takes the bare "
+                                      "{\"Type\": …} dictionary." % path, index, ident)
+
+
+def check_blocks(f, actions):
+    """Blocks (If, menu, repeat) have to open, branch and close in order, one inside the other."""
+    opened = []
+    for index, ident, params in actions:
+        if ident not in BLOCKS:
+            continue
+        mode, group = params.get("WFControlFlowMode"), params.get("GroupingIdentifier")
+        if not is_number(mode) or mode not in (0, 1, 2):
+            f.error("E_MODE_TYPE", "WFControlFlowMode is %r. It has to be the number 0 (opens the block), 1 (Otherwise or a menu case) "
+                                   "or 2 (closes it)." % (mode,), index, ident)
+            continue
+        if not isinstance(group, str) or not group:
+            f.error("E_GROUPING_ID", "This block has no GroupingIdentifier to tie its parts together.", index, ident)
+            continue
+        if mode == 0:
+            opened.append({"group": group, "index": index, "ident": ident, "items": params.get("WFMenuItems"), "cases": []})
+            continue
+        block = next((b for b in reversed(opened) if b["group"] == group), None)
+        if block is None:
+            f.error("E_ORPHAN_BRANCH" if mode == 1 else "E_ORPHAN_END", "This %s a block that was never opened."
+                    % ("is the middle of" if mode == 1 else "closes"), index, ident)
+            continue
+        if block is not opened[-1]:
+            f.error("E_GROUP_NESTING", "The block opened at action[%d] is still open. Close the inner block first."
+                    % opened[-1]["index"], index, ident)
+        if block["ident"] != ident:
+            f.error("E_GROUP_ID_MISMATCH", "This belongs to the block opened at action[%d], which is a %s."
+                    % (block["index"], name_of(block["ident"])), index, ident)
+        if mode == 1:
+            block["cases"].append(params.get("WFMenuItemTitle"))
+        else:
+            opened.remove(block)
+            check_menu(f, block)
+    for block in opened:
+        f.error("E_UNCLOSED_GROUP", "This block is never closed. Add its end action with the same GroupingIdentifier.",
+                block["index"], block["ident"])
+
+
+def check_menu(f, block):
+    items = block["items"] if block["ident"] == MENU and isinstance(block["items"], list) else []
+    for item in items:
+        if isinstance(item, str) and item not in block["cases"]:
+            f.error("E_MENU_ITEM_NO_CASE", "The menu shows %r, but no case has exactly that title, so choosing it does nothing." % item,
+                    block["index"], block["ident"])
+    if items and all(isinstance(item, str) for item in items):
+        for title in block["cases"]:
+            if title not in items:
+                f.warn("W_MENU_CASE_UNUSED", "The menu has a case %r that it never shows." % title, block["index"], block["ident"])
+
+
+def check_references(f, actions, old):
+    makers, names = {}, set()
+    for index, ident, params in actions:
+        uuid = params.get("UUID")
+        if ident in (A + "setvariable", A + "appendvariable"):
+            names.add(params.get("WFVariableName"))
+        if uuid is None:
+            continue
+        if not isinstance(uuid, str) or not UUID_RE.fullmatch(uuid):
+            f.error("E_BAD_UUID", "UUID %r is not a UUID, so the output of this action cannot be used safely." % (uuid,), index, ident)
+            continue
+        if MADE_UP_UUID_RE.fullmatch(uuid):
+            f.warn("W_PLACEHOLDER_UUID", "UUID %s looks made up. Generate a real one." % uuid, index, ident)
+        makers.setdefault(uuid.upper(), []).append((index, ident, params))
+    used, unset, depth = set(), set(), 0
+    for index, ident, params in actions:
+        mode = params.get("WFControlFlowMode")
+        if ident in (EACH, COUNT) and mode == 2:
+            depth -= 1
+        for ref in references(params):
+            if ref["Type"] == "ActionOutput":
+                uuid = str(ref.get("OutputUUID")).upper()
+                used.add(uuid)
+                check_output(f, index, ident, ref, makers.get(uuid))
+            elif ref["Type"] == "Variable" and not old and ref["VariableName"] not in names | unset:
+                name = str(ref["VariableName"])
+                loop = LOOP_VARIABLE.fullmatch(name)
+                if not loop:
+                    unset.add(name)
+                    f.warn("W_UNSET_VARIABLE", "The variable %r is used here, but no Set Variable action fills it." % name, index, ident)
+                elif depth < int(loop.group(1) or 1):
+                    f.warn("W_LOOP_VARIABLE", "%r only has a value inside %s." % (
+                        name, "%s loops, one inside the other" % loop.group(1) if loop.group(1) else "a loop"), index, ident)
+        if ident in (EACH, COUNT) and mode == 0:
+            depth += 1
+    for uuid, same in makers.items():
+        index, ident, params = same[-1]
+        if len(same) > 1:
+            f.warn("W_DUPLICATE_UUID", "This action has the same UUID as action[%d]. Give it one of its own, so that it is clear "
+                                       "whose output is meant." % same[0][0], index, ident)
+        if uuid not in used and params.get("CustomOutputName"):
+            f.note("I_UNUSED_OUTPUT", "Nothing uses the output %r." % params["CustomOutputName"], index, ident)
+
+
+def check_output(f, index, ident, ref, makers):
+    if not makers:
+        f.error("E_DANGLING_REF", "This uses the output of an action that is not in the shortcut (%s)." % ref.get("OutputUUID"), index, ident)
+        return
+    made_at, _, params = makers[0]
+    if made_at >= index:
+        f.warn("W_FORWARD_REF", "This uses the output of action[%d], which has not run yet." % made_at, index, ident)
+    name, shown = params.get("CustomOutputName"), ref.get("OutputName")
+    if name and shown and name != shown:
+        f.warn("W_OUTPUT_NAME", "This calls the output of action[%d] %r, but that action names it %r. Check that it is the output you mean."
+               % (made_at, shown, name), index, ident)
+
+
+def check_input(f, plist, actions):
+    types = plist.get("WFWorkflowTypes")
+    if isinstance(types, list) and "ActionExtension" in types:
+        return
+    if any(ref["Type"] == "ExtensionInput" for _, _, params in actions for ref in references(params)):
+        f.note("I_NOT_IN_SHARE_SHEET", "The shortcut uses Shortcut Input but is not in the share sheet. Add \"ActionExtension\" to its types, "
+                                       "unless another shortcut or an automation gives it the input.")
+
+
+def check_ending(f, actions):
+    for index, ident, _ in reversed(actions):
+        if ident in SHOWS_NOTHING:
+            f.warn("W_NO_VISIBLE_OUTPUT", "The shortcut ends here and shows nothing. End with an action people can see, such as Show "
+                                          "Content, unless another shortcut uses the result.", index, ident)
+        if ident != A + "comment":
+            return
+
+
+# --- the command -------------------------------------------------------------
 
 def load_any(path):
     """Load a signed or unsigned shortcut for a command, or exit with one plain sentence."""
@@ -528,51 +507,39 @@ def load_any(path):
         sys.exit(str(exc))
 
 
-def format_human(findings: Findings, path, target, min_os):
-    lines = ["Linting %s  (target: %s, min OS: %s)" % (path, target, min_os)]
-    summary = "%d error(s), %d warning(s), %d info" % (
-        len(findings.by("error")), len(findings.by("warning")), len(findings.by("info")))
-    for item in findings.items:
-        loc = ""
-        if item["actionIndex"] is not None:
-            loc = "  (action[%d] %s)" % (item["actionIndex"], item["actionId"] or "")
-        mark = {"error": "ERROR", "warning": "WARN", "info": "INFO"}[item["severity"]]
-        lines.append("%-5s [%s] %s%s" % (mark, item["code"], item["message"], loc))
-    lines.append(summary)
-    lines.append("FAILED" if findings.by("error") else "PASSED: no errors")
-    return "\n".join(lines)
+def describe(item):
+    """One finding on one line."""
+    where = "" if item["actionIndex"] is None else " action[%d]%s:" % (
+        item["actionIndex"], " " + name_of(item["actionId"]) if item["actionId"] else "")
+    return "%s %s%s %s" % (item["severity"].upper(), item["code"], where, item["message"])
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file")
-    ap.add_argument("--target", choices=["ios", "macos", "both"], default="ios")
-    ap.add_argument("--min-os", type=int, default=26)
+    ap.add_argument("--target", choices=["ios", "macos", "both"], default="ios", help="ios covers iPhone and iPad (default)")
+    ap.add_argument("--min-os", type=int, help="oldest OS version the shortcut has to run on, such as 18")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--fail-on-warning", action="store_true", help="exit 1 when warnings are present too")
+    ap.add_argument("--fail-on-warning", action="store_true")
     args = ap.parse_args()
 
-    targets = ["ios", "macos"] if args.target == "both" else [args.target]
     plist = load_any(args.file)
-    exit_code = 0
-    payload = {}
-    for t in targets:
-        findings = validate(plist, target=t, min_os=args.min_os)
-        payload[t] = {
-            "errors": findings.by("error"), "warnings": findings.by("warning"), "info": findings.by("info"),
-            "summary": {"errorCount": len(findings.by("error")), "warningCount": len(findings.by("warning")),
-                        "infoCount": len(findings.by("info")), "target": t, "minOS": args.min_os},
-        }
-        if findings.by("error") or (args.fail_on_warning and findings.by("warning")):
-            exit_code = 1
+    report, failed = {}, False
+    for target in ["ios", "macos"] if args.target == "both" else [args.target]:
+        found = validate(plist, target, args.min_os)
+        errors, warnings, notes = (found.by(severity) for severity in ("error", "warning", "info"))
+        failed = failed or bool(errors or args.fail_on_warning and warnings)
+        report[target] = {"errors": errors, "warnings": warnings, "info": notes, "summary": {
+            "errorCount": len(errors), "warningCount": len(warnings), "infoCount": len(notes), "target": target, "minOS": args.min_os}}
+        if not args.json:
+            print("%s, checked for %s" % (args.file, "iPhone and iPad" if target == "ios" else "Mac"))
+            for item in found.items:
+                print("  " + describe(item))
+            print("  %s: %d error(s), %d warning(s)" % ("FAILED" if errors else "PASSED", len(errors), len(warnings)))
     if args.json:
-        print(json.dumps(payload[targets[0]] if len(targets) == 1 else payload, indent=2))
-    else:
-        for t in targets:
-            findings = validate(plist, target=t, min_os=args.min_os)
-            print(format_human(findings, args.file, t, args.min_os))
-    sys.exit(exit_code)
+        print(json.dumps(report if len(report) > 1 else report[args.target], indent=2, ensure_ascii=False))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

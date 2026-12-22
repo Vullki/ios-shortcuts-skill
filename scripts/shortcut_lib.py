@@ -1,51 +1,35 @@
-"""shortcut_lib.py — shared helpers for building and reading Apple Shortcuts files.
+"""shortcut_lib.py — read shortcut files, and write actions in the shapes the Shortcuts app uses.
 
-An unsigned .shortcut file is a property list whose root dict describes a WFWorkflow:
-top-level keys (WFWorkflowActions, WFWorkflowName, WFWorkflowIcon, ...) plus an ordered
-WFWorkflowActions array. Each action is:
-
-    {"WFWorkflowActionIdentifier": "is.workflow.actions.<name>",
-     "WFWorkflowActionParameters": {"UUID": "<UPPERCASE-UUID>", ...params...}}
-
-Zero dependencies: Python 3 stdlib only (plistlib, uuid, re).
-See references/file-format.md for the full anatomy.
+An unsigned .shortcut file is a property list: some settings, and WFWorkflowActions, the list of actions.
+Every action has an identifier and its fields. references/file-format.md describes the format. Python's
+standard library is all this needs.
 """
 from __future__ import annotations
 
+import difflib
+import json
 import os
 import plistlib
 import re
 import uuid
 from xml.parsers.expat import ExpatError
 
+from apple_actions import CONDITIONS, PREFIX as A, condition_code, field_kind
 from signed_file import MAGIC as SIGNED_MAGIC, SignedFileError, read_signed_plist
 
-PLACEHOLDER = "\ufffc"  # U+FFFC OBJECT REPLACEMENT CHARACTER — attachment marker inside token strings
-A = "is.workflow.actions."
+PLACEHOLDER = "\ufffc"  # the character that marks the place of a variable inside a text
+UUID_RE = re.compile(r"[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}", re.IGNORECASE)
+LOOP_VARIABLE = re.compile(r"Repeat (?:Item|Index)(?: (\d+))?")
+IF, MENU, EACH, COUNT = A + "conditional", A + "choosefrommenu", A + "repeat.each", A + "repeat.count"
+BLOCKS = {IF: "If", MENU: "menu", EACH: "Repeat with Each", COUNT: "Repeat"}
+DEFAULT_ICON = {"WFWorkflowIconGlyphNumber": 61440, "WFWorkflowIconStartColor": 431817727}
 
-# Deterministic UUID mode state — see set_uuid_seed() below.
-_UUID_SEED = None
-_UUID_COUNTER = 0
-
-
-def new_uuid() -> str:
-    global _UUID_COUNTER
-    if _UUID_SEED is not None:
-        _UUID_COUNTER += 1
-        return str(uuid.uuid5(uuid.UUID(_UUID_SEED), "action-%d" % _UUID_COUNTER)).upper()
-    return str(uuid.uuid4()).upper()
+# Fields where braces are ordinary characters: scripts, patterns, notes, keys such as {Exif}.
+BRACES_BELONG = {"WFJavaScript", "Script", "WFSSHScript", "WFReplaceTextFind", "WFMatchTextPattern", "WFCommentActionText",
+                 "WFDictionaryKey"}
 
 
-def set_uuid_seed(seed):
-    """Enable deterministic UUID generation. Pass None to return to random UUIDs.
-
-    Deterministic mode keeps committed demo fixtures byte-stable across rebuilds,
-    so regenerating one never dirties the repository.
-    """
-    global _UUID_SEED, _UUID_COUNTER
-    _UUID_SEED = seed
-    _UUID_COUNTER = 0
-
+# --- reading files -----------------------------------------------------------
 
 class ShortcutFileError(ValueError):
     """The file cannot be opened as a shortcut; the message says why in one plain sentence."""
@@ -67,393 +51,444 @@ def load_shortcut(path):
 
 
 def installed_name(path):
-    """The name a file gets on the iPhone: signing drops WFWorkflowName, so the file name decides."""
+    """The name a file gets on the iPhone: the file name decides, nothing inside the file does."""
     return re.sub(r"(\.unsigned)?\.(shortcut|plist)$", "", os.path.basename(str(path)), flags=re.IGNORECASE)
 
 
-def utf16_len(s: str) -> int:
-    """Length in UTF-16 code units — attachmentsByRange offsets are UTF-16 based, not Python chars."""
-    return len(s.encode("utf-16-le")) // 2
+# --- values ------------------------------------------------------------------
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def action_output_ref(out_uuid: str, name: str) -> dict:
+def as_number(text):
+    """The number that a text spells, or None."""
+    if not re.fullmatch(r"-?\d+(\.\d+)?", text):
+        return None
+    return float(text) if "." in text else int(text)
+
+
+def utf16_len(text):
+    """Length as iOS counts it, in UTF-16 units: an emoji is 2."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def references(value):
+    """Every variable used inside a value."""
+    if isinstance(value, dict):
+        kind = value.get("Type")
+        if kind in ("ActionOutput", "ExtensionInput", "DeviceDetails") or kind == "Variable" and "VariableName" in value:
+            yield value
+        for inner in value.values():
+            yield from references(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from references(inner)
+
+
+def action_output_ref(out_uuid, name):
     return {"Type": "ActionOutput", "OutputUUID": out_uuid, "OutputName": name}
 
 
-def attachment(ref: dict) -> dict:
+def variable_ref(name):
+    return {"Type": "Variable", "VariableName": name}
+
+
+def attachment(ref):
+    """A field that holds one variable."""
     return {"Value": ref, "WFSerializationType": "WFTextTokenAttachment"}
 
 
-def variable_ref(var_name: str) -> dict:
-    return attachment({"Type": "Variable", "VariableName": var_name})
+def token_string(text, refs):
+    """A text that holds variables; refs maps the UTF-16 offset of each placeholder to its variable."""
+    return {"Value": {"string": text, "attachmentsByRange": {"{%d, 1}" % offset: ref for offset, ref in refs.items()}},
+            "WFSerializationType": "WFTextTokenString"}
 
 
-def extension_input() -> dict:
-    """Shortcut Input (share-sheet input) reference."""
-    return attachment({"Type": "ExtensionInput"})
+def spell_out(value, mark="%s"):
+    """The characters of a text with variables, with the name of each variable in its place."""
+    refs = {int(key[1:].split(",")[0]): ref for key, ref in (value.get("attachmentsByRange") or {}).items()}
+    out, offset = "", 0
+    for char in value.get("string", ""):
+        ref = refs.get(offset)
+        out += mark % variable_name(ref) if ref else char
+        offset += utf16_len(char)
+    return out
 
 
-def conditional_input(ref: dict) -> dict:
-    """The {Type: Variable, Variable: <token attachment>} wrapper an If expects."""
-    return {"Type": "Variable", "Variable": attachment(ref)}
+def variable_name(ref):
+    return str(ref.get("OutputName") or ref.get("VariableName")
+               or {"ExtensionInput": "Shortcut Input"}.get(ref.get("Type"), ref.get("Type")))
 
 
-_REF_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# --- UUIDs and icons ---------------------------------------------------------
+
+_seed, _count = None, 0
 
 
-def token_string(text: str, refs: dict) -> dict:
-    """Build a WFTextTokenString plist value from text containing {name} placeholders.
-
-    refs maps name -> attachment dict (e.g. action_output_ref(...)). Each placeholder
-    becomes one U+FFFC char and gets an attachmentsByRange entry "{utf16_offset, 1}".
-    """
-    attachments = {}
-    parts = []
-    pos = 0
-    last = 0
-    for m in _REF_RE.finditer(text):
-        literal = text[last:m.start()]
-        parts.append(literal)
-        pos += utf16_len(literal)
-        name = m.group(1)
-        if name not in refs:
-            raise ValueError("unknown placeholder %s in text: %r" % (m.group(0), text))
-        parts.append(PLACEHOLDER)
-        attachments["{%d, 1}" % pos] = refs[name]
-        pos += 1  # U+FFFC is in the BMP: exactly one UTF-16 code unit
-        last = m.end()
-    parts.append(text[last:])
-    return {
-        "Value": {"string": "".join(parts), "attachmentsByRange": attachments},
-        "WFSerializationType": "WFTextTokenString",
-    }
+def set_uuid_seed(seed):
+    """Make every following UUID predictable, so that one spec always gives the same file. None ends this."""
+    global _seed, _count
+    _seed, _count = seed, 0
 
 
-def maybe_token_string(text, refs):
-    """Plain string when there are no {placeholders}; otherwise a WFTextTokenString.
-    token_string raises on unknown names, so a typo'd {ref} fails the build loudly
-    instead of silently shipping literal braces to the device."""
-    if isinstance(text, str) and _REF_RE.search(text):
-        return token_string(text, refs or {})
-    return text
-
-
-ICON_PLIST_KEYS = ("WFWorkflowIconGlyphNumber", "WFWorkflowIconStartColor")
+def new_uuid():
+    global _count
+    if _seed is None:
+        return str(uuid.uuid4()).upper()
+    _count += 1
+    return str(uuid.uuid5(uuid.UUID(_seed), "action-%d" % _count)).upper()
 
 
 def normalize_icon(icon):
-    """Normalize a spec icon into real WFWorkflowIcon plist keys.
+    """The icon of a spec, {"glyph": "airplane", "color": "blue"}, as the numbers iOS uses."""
+    icon = icon or {}
+    return {key: _icon_number(kind, icon.get(short, icon.get(key, DEFAULT_ICON[key])))
+            for key, short, kind in (("WFWorkflowIconGlyphNumber", "glyph", "glyphs"), ("WFWorkflowIconStartColor", "color", "colors"))}
 
-    Accepts both the friendly spec keys ("glyph", "color") and the raw plist
-    keys, so a spec written either way produces a valid icon. Without this the
-    friendly keys are written into the plist verbatim, the shortcut imports with
-    a generic icon, and nothing in the file says why.
-    """
-    if not isinstance(icon, dict):
-        return None
-    out = {}
-    glyph = icon.get("glyph", icon.get("WFWorkflowIconGlyphNumber"))
-    color = icon.get("color", icon.get("WFWorkflowIconStartColor"))
-    if glyph is not None:
-        out["WFWorkflowIconGlyphNumber"] = glyph
-    if color is not None:
-        out["WFWorkflowIconStartColor"] = color
-    return out or None
+
+def _icon_number(kind, value):
+    if not isinstance(value, str):
+        return value
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons.json"), encoding="utf-8") as file:
+        names = json.load(file)[kind]
+    numbers = {name.lower(): number for name, number in names.items()}
+    if value.lower() in numbers:
+        return numbers[value.lower()]
+    near = difflib.get_close_matches(value.lower(), numbers, n=5, cutoff=0.5)
+    raise SpecError('there is no icon %s called "%s".%s assets/icons.json lists them all.' % (
+        "colour" if kind == "colors" else "glyph", value, " Close: %s." % ", ".join(n for n in names if n.lower() in near) if near else ""))
+
+
+# --- writing actions ---------------------------------------------------------
+
+class SpecError(ValueError):
+    """The spec asks for something that cannot be written; the message says what to change."""
+
+
+IN_BRACES = re.compile(r"\{\{([^{}\n]+)\}\}|\{([^{}\n]+)\}")
+NAME = re.compile(r"[^\W\d]\w*(?: \w+)*")  # what in braces has to be a variable; {"a": 1} and {1,3} are just text
+
+# A field that only takes a variable gets one: the value goes into an action of its own first.
+# type of the value -> (action, field, name of its output)
+HOLDERS = {str: ("gettext", "WFTextActionText", "Text"), int: ("number", "WFNumberActionNumber", "Number"),
+           float: ("number", "WFNumberActionNumber", "Number"), list: ("list", "WFItems", "List"),
+           dict: ("dictionary", "WFItems", "Dictionary")}
 
 
 class ShortcutBuilder:
-    """Assembles the WFWorkflow dict and serializes it to a .shortcut plist."""
+    """Collects actions and writes them as a shortcut."""
 
-    def __init__(
-        self,
-        name,
-        client_version="2700.0.4",
-        minimum_client_version=900,
-        icon=None,
-        types=None,
-        input_classes=None,
-        output_classes=None,
-        has_output_fallback=False,
-        has_input_variables=False,
-    ):
+    def __init__(self, name, client_version="2700.0.4", minimum_client_version=900, icon=None, types=None, input_classes=None,
+                 output_classes=None, has_output_fallback=False, has_input_variables=False):
         self.name = name
         self.client_version = client_version
         self.minimum_client_version = minimum_client_version
-        # Widely used defaults: SF Symbol glyph + start color as ints.
-        self.icon = normalize_icon(icon) or {
-            "WFWorkflowIconGlyphNumber": 61440,
-            "WFWorkflowIconStartColor": 431817727,
-        }
-        self.types = types if types is not None else []
-        self.input_classes = input_classes if input_classes is not None else ["WFStringContentItem"]
-        self.output_classes = output_classes if output_classes is not None else []
+        self.icon = normalize_icon(icon)
+        self.types = types or []
+        self.input_classes = ["WFStringContentItem"] if input_classes is None else input_classes
+        self.output_classes = output_classes or []
         self.has_output_fallback = has_output_fallback
         self.has_input_variables = has_input_variables
+        self.import_questions = []
         self.actions = []
-        self.refs = {}  # 'as' name -> attachment dict for {name} placeholders in text
+        self.refs = {}  # {name} -> the variable it stands for
+        self._open_blocks = []
 
-    # ------------------------------------------------------------------ low level
     def raw(self, identifier, parameters=None, as_name=None, uuid_value=None):
+        """Add an action, with every field in the shape the app writes it. Returns the UUID of the action."""
         params = {"UUID": uuid_value or new_uuid()}
         if as_name:
             params["CustomOutputName"] = as_name
+        for key, value in (parameters or {}).items():
+            if value is None:
+                continue
+            try:
+                params[key] = self._field(identifier, key, value)
+            except SpecError as exc:
+                raise SpecError("%s: %s" % (key, exc)) from None
+        if isinstance(params.get("WFWorkflow"), dict) and "workflowName" in params["WFWorkflow"]:
+            params.setdefault("WFWorkflowName", params["WFWorkflow"]["workflowName"])  # the app writes this name twice
+        self.actions.append({"WFWorkflowActionIdentifier": identifier, "WFWorkflowActionParameters": params})
+        if identifier in (A + "setvariable", A + "appendvariable") and "WFVariableName" in params:
+            self.refs[params["WFVariableName"]] = variable_ref(params["WFVariableName"])
+        if as_name:
             self.refs[as_name] = action_output_ref(params["UUID"], as_name)
-        if parameters:
-            params.update(parameters)
-        self.actions.append(
-            {"WFWorkflowActionIdentifier": identifier, "WFWorkflowActionParameters": params}
-        )
         return params["UUID"]
 
-    def _input(self, spec):
-        """Resolve an 'input' spec:
-        '{name}' (whole value) -> attachment to a named action output,
-        '$input' / '{input}' -> Shortcut Input, '$var:Name' -> variable attachment,
-        text containing {placeholders} -> WFTextTokenString, plain text -> raw string,
-        dict -> passthrough, None -> omit the parameter."""
-        if spec is None:
+    # .................................................. a value of a spec in the shape its field needs
+
+    def _field(self, identifier, key, value):
+        kind = field_kind(identifier, key)
+        if isinstance(value, dict) and ("WFSerializationType" in value or "Variable" in value):
+            return self._nested(value)  # already in the shape of the app
+        if kind in ("text", "date"):
+            return self._text(value, loose=key in BRACES_BELONG)
+        if kind == "plain text":
+            return value
+        write = {
+            "variable": self._input, "if input": self._if_input, "number": self._number, "bare number": self._number,
+            "number or text": self._number, "switch": self._switch, "dictionary": self._dictionary, "list": self._list,
+            "quantity": self._amount, "contacts": self._recipients, "condition code": self._condition, "shortcut": self._shortcut,
+        }.get(kind if isinstance(kind, str) else None)
+        if write:
+            return write(value)
+        return kind and self._variable(value) or self._nested(value)
+
+    def _named(self, name):
+        """The variable behind {name}, or None."""
+        if name in self.refs:
+            return self.refs[name]
+        if name == "input":
+            return {"Type": "ExtensionInput"}
+        return variable_ref(name) if LOOP_VARIABLE.fullmatch(name) else None
+
+    def _unknown(self, name):
+        near = difflib.get_close_matches(name, self.refs, n=1)
+        return SpecError("no action or variable before this one is called {%s}.%s To show the braces themselves, write {{%s}}."
+                         % (name, " Did you mean {%s}?" % near[0] if near else "", name))
+
+    def _variable(self, value):
+        """The field for a value that is exactly one variable: "{name}", "$input" or "$var:Name". Otherwise None."""
+        if not isinstance(value, str):
             return None
-        if isinstance(spec, dict):
-            return spec
-        if spec == "$input":
-            return extension_input()
-        if spec.startswith("$var:"):
-            return variable_ref(spec[5:])
-        if isinstance(spec, str):
-            m = _REF_RE.fullmatch(spec.strip())
-            if m:
-                name = m.group(1)
-                if name == "input":
-                    return extension_input()
-                if name not in self.refs:
-                    raise ValueError("unknown input reference %r (no earlier action with as=%r)" % (spec, name))
-                return attachment(self.refs[name])
-            if _REF_RE.search(spec):
-                return self._text(spec)  # mixed text + references -> WFTextTokenString
-            return spec
-        raise ValueError("bad input spec: %r" % (spec,))
+        if value == "$input":
+            return attachment({"Type": "ExtensionInput"})
+        if value.startswith("$var:"):
+            return attachment(variable_ref(value[5:]))
+        match = IN_BRACES.fullmatch(value.strip())
+        name = match and match.group(2)
+        ref = self._named(name) if name else None
+        if name and not ref and NAME.fullmatch(name):
+            raise self._unknown(name)
+        return attachment(ref) if ref else None
 
-    def _text(self, text):
-        """Build a text value, resolving {placeholders} into token strings.
+    def _text(self, text, loose=False):
+        """A text: {name} becomes the variable, {{name}} the characters {name}.
 
-        The built-in {input} placeholder always resolves to the Shortcut Input
-        (share-sheet input). An action named as="input" takes precedence.
+        In a loose text, such as a script, braces around an unknown name are ordinary characters.
         """
-        refs = dict(self.refs)
-        refs.setdefault("input", extension_input())
-        return maybe_token_string(text, refs)
+        if is_number(text):
+            text = str(text)
+        if not isinstance(text, str):
+            raise SpecError("takes text, not %s." % json.dumps(text, default=str))
+        if not loose and (text == "$input" or text.startswith("$var:")):
+            return token_string(PLACEHOLDER, {0: self._variable(text)["Value"]})
+        if not loose and "$var:" in text:
+            raise SpecError("inside a text, write {Name} instead of $var:Name.")
+        out, refs, done = "", {}, 0
+        for match in IN_BRACES.finditer(text):
+            escaped, name = match.groups()
+            out += text[done:match.start()]
+            done = match.end()
+            ref = self._named(name) if name else None
+            if ref:
+                refs[utf16_len(out)] = ref
+                out += PLACEHOLDER
+            elif escaped and NAME.fullmatch(escaped) and (not loose or self._named(escaped)):
+                out += "{%s}" % escaped
+            elif name and NAME.fullmatch(name) and not loose:
+                raise self._unknown(name)
+            else:
+                out += match.group()
+        out += text[done:]
+        return token_string(out, refs) if refs else out
 
-    def _resolve(self, value):
-        """Recursively resolve placeholders in a parameter payload.
+    def _token(self, text):
+        """A text in the shape that dictionaries need, with or without variables in it."""
+        written = self._text(text)
+        return written if isinstance(written, dict) else token_string(written, {})
 
-        Strings become token strings, nested dicts/lists are walked, and the
-        {"Value": "<text>"} shape is promoted to a real WFTextTokenString so a
-        request body carries an attachment instead of literal braces.
-        """
+    def _input(self, value):
+        """A variable. Anything else is put into an action of its own first, and the output of that is used."""
+        variable = self._variable(value)
+        if variable or value is None:
+            return variable
+        if type(value) not in HOLDERS:
+            raise SpecError("takes a variable, not %s." % json.dumps(value, default=str))
+        action, field, name = HOLDERS[type(value)]
+        return attachment(action_output_ref(self.raw(A + action, {field: value}), name))
+
+    def _if_input(self, value):
+        return {"Type": "Variable", "Variable": self._input(value)}
+
+    def _number(self, value):
+        number = as_number(value.strip()) if isinstance(value, str) else value
+        if is_number(number):
+            return number
+        variable = self._variable(value)
+        if variable:
+            return variable
+        raise SpecError('%s is not a number. Write a number, or one variable such as "{name}".' % json.dumps(value, ensure_ascii=False))
+
+    def _switch(self, value):
+        value = value if isinstance(value, bool) else self._variable(value)
+        if value is None:
+            raise SpecError("takes true or false, without quotes.")
+        return value
+
+    def _condition(self, value):
+        code = condition_code(value) if isinstance(value, str) else value
+        if code is None:
+            raise SpecError('"%s" is not a comparison. Choose one of: %s.' % (value, ", ".join(CONDITIONS.values())))
+        return code
+
+    def _dictionary(self, value):
+        if not isinstance(value, dict):
+            raise SpecError('takes a JSON object such as {"key": "value"}.')
+        items = [{"WFKey": self._token(key), **self._item(inner)} for key, inner in value.items()]
+        return {"Value": {"WFDictionaryFieldValueItems": items}, "WFSerializationType": "WFDictionaryFieldValue"}
+
+    def _item(self, value):
+        """A value inside a dictionary, with the number that stands for its type."""
+        if isinstance(value, dict) and "WFItemType" in value:
+            return {**value, "WFValue": self._token(value["WFValue"]) if isinstance(value.get("WFValue"), str) else value.get("WFValue")}
+        if isinstance(value, bool):
+            return {"WFItemType": 4, "WFValue": {"Value": value, "WFSerializationType": "WFNumberSubstitutableState"}}
+        if is_number(value) or isinstance(value, str):
+            return {"WFItemType": 3 if is_number(value) else 0, "WFValue": self._token(value)}
+        if isinstance(value, list):
+            return {"WFItemType": 2, "WFValue": {"Value": self._items(value), "WFSerializationType": "WFArrayParameterState"}}
+        if isinstance(value, dict):
+            return {"WFItemType": 1, "WFValue": {"Value": self._dictionary(value), "WFSerializationType": "WFDictionaryFieldValue"}}
+        raise SpecError("a dictionary in Shortcuts has no null. Leave the key out, or use an empty text.")
+
+    def _items(self, values):
+        """The items of a list: a text without variables stands there as it is, anything else with its type."""
+        return [each if isinstance(each, str) and self._text(each) == each else self._item(each) for each in values]
+
+    def _list(self, value):
+        if not isinstance(value, list):
+            raise SpecError('takes a JSON list such as ["one", "two"].')
+        return self._items([str(each) if is_number(each) else each for each in value])
+
+    def _amount(self, value):
+        if not isinstance(value, dict) or set(value) != {"amount", "unit"}:
+            raise SpecError('takes an amount with its unit, such as {"amount": 5, "unit": "min"}.')
+        number = self._number(value["amount"])
+        return {"Value": {"Magnitude": number["Value"] if isinstance(number, dict) else str(number), "Unit": value["unit"]},
+                "WFSerializationType": "WFQuantityFieldValue"}
+
+    def _recipients(self, value):
+        variable = self._variable(value)
+        if variable:
+            return variable
+        entries = []
+        for address in value if isinstance(value, list) else [value]:
+            if not isinstance(address, str) or IN_BRACES.search(address):
+                raise SpecError("takes phone numbers and email addresses as texts, or one variable alone.")
+            kind, key = (2, "emailaddress") if "@" in address else (1, "phonenumber")
+            entries.append({"EntryType": kind, "SerializedEntry": {"link.contentkit." + key: address}})
+        return {"Value": {"WFContactFieldValues": entries}, "WFSerializationType": "WFContactFieldValue"}
+
+    def _shortcut(self, value):
+        return self._variable(value) or (value if isinstance(value, dict) else {"workflowName": value, "isSelf": False})
+
+    def _nested(self, value):
+        """A value this skill has no shape for: the variables in its texts are put in place, the rest stays."""
         if isinstance(value, str):
             return self._text(value)
         if isinstance(value, list):
-            return [self._resolve(v) for v in value]
-        if isinstance(value, dict):
-            if set(value.keys()) == {"Value"} and isinstance(value["Value"], str):
-                refs = dict(self.refs)
-                refs.setdefault("input", extension_input())
-                return token_string(value["Value"], refs)
-            return {k: self._resolve(v) for k, v in value.items()}
+            return [self._nested(each) for each in value]
+        if isinstance(value, dict) and value.get("WFSerializationType") not in ("WFTextTokenString", "WFTextTokenAttachment"):
+            return {key: self._nested(each) for key, each in value.items()}
         return value
 
-    # ------------------------------------------------------------- convenience actions
-    def text(self, text, as_name=None):
-        return self.raw(A + "gettext", {"WFTextActionText": self._text(text)}, as_name)
+    # .................................................. blocks: an opening action, its middle parts and a closing action
+
+    def _open(self, identifier, fields, group=None, as_name=None):
+        """Open a block. group is a name for it, or a UUID; as_name stands for the item (or the round) of a loop."""
+        block = {"identifier": identifier, "name": group, "uuid": group if group and UUID_RE.fullmatch(group) else new_uuid(), "as": as_name}
+        self.raw(identifier, {"GroupingIdentifier": block["uuid"], "WFControlFlowMode": 0, **fields})
+        self._open_blocks.append(block)
+        if as_name:
+            depth = sum(each["identifier"] in (EACH, COUNT) for each in self._open_blocks)
+            self.refs[as_name] = variable_ref(("Repeat Item" if identifier == EACH else "Repeat Index") + (" %d" % depth if depth > 1 else ""))
+        return block["uuid"]
+
+    def _part(self, identifier, mode, group=None, fields=None, as_name=None):
+        """Add the next part of the open block with this name, or of the innermost one."""
+        block = next((b for b in reversed(self._open_blocks) if group in (None, b["name"], b["uuid"])), None)
+        if block is None:
+            raise SpecError("there is no open block%s to continue or close here." % (' called "%s"' % group if group else ""))
+        if identifier not in (None, block["identifier"]):
+            raise SpecError("the open block here is a %s. Close it first." % BLOCKS[block["identifier"]])
+        self.raw(block["identifier"], {"GroupingIdentifier": block["uuid"], "WFControlFlowMode": mode, **(fields or {})}, as_name)
+        if mode == 2:
+            self._open_blocks.remove(block)
+            self.refs.pop(block["as"], None)
+
+    def if_begin(self, input=None, condition=100, compare=None, group=None):
+        code = self._condition(condition)
+        return self._open(IF, {"WFInput": input, "WFCondition": code, **self._comparison(code, compare)}, group)
+
+    def _comparison(self, code, compare):
+        if compare is None:
+            return {}
+        if code == 1003:
+            if not isinstance(compare, list) or len(compare) != 2:
+                raise SpecError('"is between" compares with two values, such as [1, 10].')
+            return {"WFNumberValue": compare[0], "WFAnotherNumber": compare[1]}
+        if code in (1000, 1001):
+            return {"WFDuration": compare}
+        return {"WFNumberValue" if code in (0, 1, 2, 3) or is_number(compare) else "WFConditionalActionString": compare}
+
+    def otherwise(self, group=None):
+        self._part(IF, 1, group)
+
+    def if_end(self, group=None, as_name=None):
+        self._part(IF, 2, group, as_name=as_name)
+
+    def menu_begin(self, items, group=None, prompt=None):
+        return self._open(MENU, {"WFMenuPrompt": prompt, "WFMenuItems": items}, group)
+
+    def menu_case(self, title, group=None):
+        fields, written = {"WFMenuItemTitle": title}, self._text(title)
+        if written != title:
+            fields = {"WFMenuItemTitle": written}
+        if isinstance(written, dict):
+            fields = {"WFMenuItemTitle": spell_out(written["Value"]), "WFMenuItemAttributedTitle": written["Value"]}
+        self._part(MENU, 1, group, fields)
+
+    def menu_end(self, group=None, as_name=None):
+        self._part(MENU, 2, group, as_name=as_name)
+
+    def repeat_count_begin(self, count, group=None, as_name=None):
+        return self._open(COUNT, {"WFRepeatCount": count}, group, as_name)
+
+    def repeat_each_begin(self, input, group=None, as_name=None):
+        return self._open(EACH, {"WFInput": input}, group, as_name)
+
+    def control_end(self, identifier=None, group=None, as_name=None):
+        self._part(identifier, 2, group, as_name=as_name)
+
+    # .................................................. short forms for Python scripts
 
     def comment(self, text):
         return self.raw(A + "comment", {"WFCommentActionText": text})
 
-    def show(self, text, as_name=None):
-        return self.raw(A + "showresult", {"Text": self._text(text)}, as_name)
+    def set_variable(self, name, input=None):
+        return self.raw(A + "setvariable", {"WFVariableName": name, "WFInput": input})
 
-    def alert(self, title, message):
-        return self.raw(
-            A + "alert",
-            {"WFAlertActionTitle": self._text(title), "WFAlertActionMessage": self._text(message)},
-        )
+    def replace_text(self, input, find, replace="", case_sensitive=False, regex=False, as_name=None):
+        return self.raw(A + "text.replace", {
+            "WFInput": input, "WFReplaceTextFind": find, "WFReplaceTextReplace": replace,
+            "WFReplaceTextCaseSensitive": case_sensitive, "WFReplaceTextRegularExpression": regex}, as_name)
 
-    def notify(self, body, title=None, sound=True):
-        p = {"WFNotificationActionBody": self._text(body), "WFNotificationActionSound": bool(sound)}
-        if title:
-            p["WFNotificationActionTitle"] = self._text(title)
-        return self.raw(A + "notification", p)
+    # .................................................. the file
 
-    def ask(self, prompt, input_type="Text", as_name=None):
-        return self.raw(
-            A + "ask", {"WFAskActionPrompt": prompt, "WFInputType": input_type}, as_name
-        )
-
-    def set_variable(self, name, input_spec=None):
-        p = {"WFVariableName": name}
-        inp = self._input(input_spec)
-        if inp is not None:
-            p["WFInput"] = inp
-        return self.raw(A + "setvariable", p)
-
-    def get_variable(self, name, as_name=None):
-        return self.raw(A + "getvariable", {"WFVariableName": name}, as_name or name)
-
-    def url(self, text, as_name=None):
-        return self.raw(A + "url", {"WFURLActionURL": self._text(text)}, as_name)
-
-    def open_url(self, text):
-        return self.raw(A + "openurl", {"WFURL": self._text(text)})
-
-    def download(self, url_text, method="GET", as_name=None, extra=None):
-        p = {"WFURL": self._text(url_text), "WFHTTPMethod": method}
-        if extra:
-            # The request body and any other extra parameter may reference
-            # earlier outputs; resolve them so they ship as attachments rather
-            # than literal "{name}" text.
-            p.update(self._resolve(extra))
-        return self.raw(A + "downloadurl", p, as_name)
-
-    def quicklook(self):
-        return self.raw(A + "quicklook", {})
-
-    def wait(self, seconds):
-        # Number-typed parameters are commonly stored as strings by Shortcuts.app.
-        return self.raw(A + "delay", {"WFDelayTime": str(seconds)})
-
-    def get_dict_value(self, key, input_spec=None, as_name=None):
-        p = {"WFDictionaryKey": key}
-        inp = self._input(input_spec)
-        if inp is not None:
-            p["WFInput"] = inp
-        return self.raw(A + "getvalueforkey", p, as_name)
-
-    def get_clipboard(self, as_name="Clipboard"):
-        return self.raw(A + "getclipboard", {}, as_name)
-
-    def set_clipboard(self, input_spec):
-        return self.raw(A + "setclipboard", {"WFInput": self._input(input_spec)})
-
-    def detect_links(self, input_spec, as_name="URLs"):
-        return self.raw(A + "detect.link", {"WFInput": self._input(input_spec)}, as_name)
-
-    def get_first_item(self, input_spec, as_name="First Item"):
-        return self.raw(
-            A + "getitemfromlist",
-            {"WFInput": self._input(input_spec), "WFItemSpecifier": "First Item"},
-            as_name,
-        )
-
-    def change_case(self, input_spec, case="lowercase", as_name=None):
-        # Change Case takes its input under the action-specific `text` key.
-        return self.raw(A + "text.changecase", {"text": self._input(input_spec), "WFCaseType": case}, as_name)
-
-    def replace_text(self, input_spec, find, replace="", case_sensitive=False, regex=False, as_name=None):
-        p = {
-            "WFInput": self._input(input_spec),
-            "WFReplaceTextFind": find,
-            "WFReplaceTextReplace": replace,
-            "WFReplaceTextCaseSensitive": bool(case_sensitive),
-            "WFReplaceTextRegularExpression": bool(regex),
-        }
-        return self.raw(A + "text.replace", p, as_name)
-
-    def calculate(self, operation, operand, input_spec, as_name=None):
-        # Addition omits WFMathOperation; * and / have already been translated
-        # to × and ÷ by the spec layer.
-        p = {"WFInput": self._input(input_spec), "WFMathOperand": str(operand)}
-        if operation:
-            p["WFMathOperation"] = operation
-        return self.raw(A + "math", p, as_name)
-
-    def send_message(self, content, recipients, show_when_run=False, as_name=None):
-        return self.raw(
-            A + "sendmessage",
-            {
-                "IntentAppIdentifier": "com.apple.MobileSMS",
-                "WFSendMessageActionRecipients": recipients,
-                "WFSendMessageContent": self._text(content),
-                "ShowWhenRun": bool(show_when_run),
-            },
-            as_name,
-        )
-
-    # ------------------------------------------------------------------ control flow
-    # Blocks are separate actions sharing a GroupingIdentifier UUID with an integer
-    # WFControlFlowMode: 0 = open, 1 = middle branch (else / menu case), 2 = close.
-    # WFCondition codes: 0-3 numeric <, <=, >, >=; 4 is, 5 is not, 8 begins with,
-    # 9 ends with, 99 contains, 999 does not contain, 100/101 has/no value.
-    def if_begin(self, input_spec=None, condition=100, compare=None, group=None):
-        g = group or new_uuid()
-        p = {"GroupingIdentifier": g, "WFControlFlowMode": 0, "WFCondition": condition}
-        inp = self._input(input_spec)
-        if inp is not None:
-            # If inputs are wrapped as Variable -> token attachment in exports.
-            p["WFInput"] = (
-                conditional_input(inp["Value"])
-                if isinstance(inp, dict) and inp.get("WFSerializationType") == "WFTextTokenAttachment"
-                else inp
-            )
-        if compare is not None:
-            if isinstance(compare, (int, float)) and not isinstance(compare, bool):
-                p["WFNumberValue"] = compare
-            else:
-                p["WFConditionalActionString"] = self._text(compare)
-        self.raw(A + "conditional", p)
-        return g
-
-    def otherwise(self, group):
-        self.raw(A + "conditional", {"GroupingIdentifier": group, "WFControlFlowMode": 1})
-
-    def if_end(self, group):
-        self.raw(A + "conditional", {"GroupingIdentifier": group, "WFControlFlowMode": 2})
-
-    def menu_begin(self, items, group=None):
-        g = group or new_uuid()
-        self.raw(
-            A + "choosefrommenu",
-            {"GroupingIdentifier": g, "WFControlFlowMode": 0, "WFMenuItems": list(items)},
-        )
-        return g
-
-    def menu_case(self, title, group):
-        self.raw(
-            A + "choosefrommenu",
-            {"GroupingIdentifier": group, "WFControlFlowMode": 1, "WFMenuItemTitle": title},
-        )
-
-    def menu_end(self, group):
-        self.control_end(A + "choosefrommenu", group)
-
-    def repeat_count_begin(self, count, group=None):
-        g = group or new_uuid()
-        self.raw(
-            A + "repeat.count",
-            {"GroupingIdentifier": g, "WFControlFlowMode": 0, "WFRepeatCount": str(count)},
-        )
-        return g
-
-    def repeat_each_begin(self, group=None):
-        g = group or new_uuid()
-        self.raw(A + "repeat.each", {"GroupingIdentifier": g, "WFControlFlowMode": 0})
-        return g
-
-    def control_end(self, identifier, group):
-        self.raw(identifier, {"GroupingIdentifier": group, "WFControlFlowMode": 2})
-
-    # ------------------------------------------------------------------ serialization
-    def to_plist(self) -> dict:
+    def to_plist(self):
         return {
             "WFWorkflowActions": self.actions,
             "WFWorkflowClientVersion": self.client_version,
             "WFWorkflowHasOutputFallback": self.has_output_fallback,
-            "WFWorkflowHasShortcutInputVariables": self.has_input_variables,
+            "WFWorkflowHasShortcutInputVariables": self.has_input_variables or any(
+                ref["Type"] == "ExtensionInput" for ref in references(self.actions)),
             "WFWorkflowIcon": self.icon,
-            "WFWorkflowImportQuestions": [],
+            "WFWorkflowImportQuestions": self.import_questions,
             "WFWorkflowInputContentItemClasses": self.input_classes,
             "WFWorkflowMinimumClientVersion": self.minimum_client_version,
             "WFWorkflowMinimumClientVersionString": str(self.minimum_client_version),
-            "WFWorkflowName": self.name,
             "WFWorkflowOutputContentItemClasses": self.output_classes,
             "WFWorkflowTypes": self.types,
         }

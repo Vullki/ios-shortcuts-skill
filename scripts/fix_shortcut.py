@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""fix_shortcut.py — apply the safe, mechanical repairs the linter can prove.
+"""fix_shortcut.py — make the repairs that can only be made one way.
 
-Usage:
-    py scripts/fix_shortcut.py broken.shortcut -o fixed.shortcut [--target ios] [--min-os 26]
-    py scripts/fix_shortcut.py broken.shortcut --in-place (not supported: always write -o)
+    python fix_shortcut.py "Broken.shortcut" -o "Repaired.unsigned.shortcut"
 
-What it fixes (only provably-safe, behaviour-preserving transforms):
-  * WFMathOperation "/" -> "÷" and "*" -> "×"      (E_MATH_OP)
-  * ASCII token attachment ranges are recomputed     (E_TOKEN_RANGE, when parseable)
-  * Missing WFWorkflowIcon colour is filled in       (W_ICON_COLOR)
-  * WFWorkflowInputContentItemClasses default        (I_NO_INPUT_CLASSES, only with --add-input-classes)
+It repairs:
+  * a math sign Shortcuts does not know: "/" and "*" become "÷" and "×"
+  * a number written as text in a field that only takes numbers: "1.5" becomes 1.5
+  * a variable that is wrapped twice inside a text
+  * the one variable in a text that sits in the wrong place
+  * a missing icon colour
 
-What it deliberately does NOT fix: wrong input keys, dangling references,
-missing condition literals, unclosed blocks, macOS-only actions. Those need a
-design decision — the linter tells you exactly what, the human/agent decides.
-It refuses to write output while errors remain (exit 1), so a "fixed" file is
-always a lint-clean file.
+Every other error needs a decision, so it is left to you: change the spec and build
+again. The repaired file is written only when no error is left. It is unsigned, even
+when the file you started from was signed.
+
+Exit codes: 0 written, 1 nothing written because errors are left.
 """
 from __future__ import annotations
 
@@ -23,152 +22,97 @@ import argparse
 import copy
 import os
 import plistlib
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import validate_shortcut as lint  # noqa: E402
+from apple_actions import field_kind  # noqa: E402
+from shortcut_lib import A, DEFAULT_ICON  # noqa: E402
 
-try:
+try:  # keep UTF-8 printable on legacy Windows consoles (cp1252)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
-DEFAULT_ICON_COLOR = 4282601983  # dark red, Shortcuts.app default-ish
+SIGNS = {"/": "÷", "*": "×"}
 
 
-def _repair_token_ranges(val):
-    """Repair a token string's attachment offsets WITHOUT re-associating variables.
-
-    The safe rule: an attachment stays bound to the placeholder it already sits
-    on. Only an attachment whose offset is not a placeholder at all may move, and
-    only when exactly one placeholder is left unclaimed — then the mapping is
-    forced and provably correct.
-
-    Never re-bind attachments positionally. A plist is free to list its range
-    keys in any order, so positional re-binding silently swaps variables: the
-    file imports cleanly and every value lands in the wrong field.
-
-    Returns (repaired: bool, note: str).
-    """
-    s, abr = val.get("string"), val.get("attachmentsByRange")
-    if not isinstance(s, str) or not isinstance(abr, dict):
-        return False, ""
-    offs = lint.placeholder_offsets(s)
-    if not offs or len(abr) != len(offs):
-        return False, ""  # count mismatch: not provable, leave alone
-
-    anchored = {}     # placeholder offset -> ref
-    floating = []     # refs whose offset is not a placeholder
-    for key, ref in abr.items():
-        m = lint.RANGE_RE.match(key)
-        if not m:
-            return False, ""  # unparseable range key: leave alone
-        start = int(m.group(1))
-        if start in offs:
-            if start in anchored:
-                return False, ""  # two refs claim the same placeholder
-            anchored[start] = ref
-        else:
-            floating.append(ref)
-
-    unclaimed = [o for o in offs if o not in anchored]
-    if not floating:
-        # Everything already sits on a placeholder. Only the range *length*
-        # may be wrong, and that is mechanical to repair.
-        changed = False
-        new = {}
-        for key, ref in abr.items():
-            m = lint.RANGE_RE.match(key)
-            start, length = int(m.group(1)), int(m.group(2))
-            if length != 1:
-                new["{%d, 1}" % start] = ref
-                changed = True
-            else:
-                new[key] = ref
-        if changed:
-            val["attachmentsByRange"] = new
-            return True, "range length"
-        return False, ""
-
-    if len(floating) == 1 and len(unclaimed) == 1:
-        # Forced mapping: the only ref that is off a placeholder must belong to
-        # the only placeholder nobody claims.
-        new = {"{%d, 1}" % unclaimed[0]: floating[0]}
-        for off, ref in anchored.items():
-            new["{%d, 1}" % off] = ref
-        val["attachmentsByRange"] = new
-        return True, "offset"
-
-    return False, "ambiguous — %d unanchored attachment(s), %d unclaimed placeholder(s)" % (
-        len(floating), len(unclaimed))
-
-
-def fix(plist, target, min_os):
-    out = copy.deepcopy(plist)
-    actions = out.get("WFWorkflowActions") or []
-    for act in actions:
-        if not isinstance(act, dict):
-            continue
-        params = act.get("WFWorkflowActionParameters")
+def fix(plist):
+    """A repaired copy of a shortcut. The original stays as it is."""
+    fixed = copy.deepcopy(plist)
+    for action in fixed.get("WFWorkflowActions") or []:
+        params = action.get("WFWorkflowActionParameters") if isinstance(action, dict) else None
         if not isinstance(params, dict):
             continue
-        if act.get("WFWorkflowActionIdentifier") == "is.workflow.actions.math":
-            op = params.get("WFMathOperation")
-            if op == "/":
-                params["WFMathOperation"] = "÷"
-            elif op == "*":
-                params["WFMathOperation"] = "×"
-        # recompute token ranges whose offsets are wrong but placeholders exist
-        toks = []
-        lint.collect_token_strings(params, toks, "fix")
-        for _path, tok in toks:
-            val = tok.get("Value")
-            if not isinstance(val, dict):
+        ident = action.get("WFWorkflowActionIdentifier")
+        for key, value in params.items():
+            if not isinstance(value, str):
                 continue
-            _repair_token_ranges(val)
-    icon = out.get("WFWorkflowIcon")
-    if isinstance(icon, dict) and icon.get("WFWorkflowIconStartColor") is None:
-        icon["WFWorkflowIconStartColor"] = DEFAULT_ICON_COLOR
-    return out
+            if ident == A + "math" and key == "WFMathOperation":
+                params[key] = SIGNS.get(value, value)
+            elif field_kind(ident, key) == "bare number" and re.fullmatch(r"-?\d+(\.\d+)?", value):
+                params[key] = float(value) if "." in value else int(value)
+        for _, token in lint.token_strings(params):
+            fix_variables(token.get("Value"))
+    icon = fixed.get("WFWorkflowIcon")
+    if isinstance(icon, dict):
+        icon.setdefault("WFWorkflowIconStartColor", DEFAULT_ICON["WFWorkflowIconStartColor"])
+    return fixed
+
+
+def fix_variables(value):
+    """Unwrap the variables of a text and move the one that is misplaced, if there is only one place left for it.
+
+    A variable that sits on a placeholder stays there. They are never paired up by order: a file can list
+    its variables in any order, so a guess would silently swap two values.
+    """
+    ranges = value.get("attachmentsByRange") if isinstance(value, dict) else None
+    if not isinstance(ranges, dict) or not isinstance(value.get("string"), str):
+        return
+    for key, ref in ranges.items():
+        if isinstance(ref, dict) and "WFSerializationType" in ref and isinstance(ref.get("Value"), dict):
+            ranges[key] = ref["Value"]
+    places = lint.placeholder_offsets(value["string"])
+    placed, misplaced = {}, []
+    for key, ref in ranges.items():
+        match = lint.RANGE_RE.fullmatch(key)
+        offset = int(match.group(1)) if match else None
+        if offset in placed:
+            return
+        if offset in places:
+            placed[offset] = ref
+        else:
+            misplaced.append(ref)
+    free = [offset for offset in places if offset not in placed]
+    if len(misplaced) == len(free) <= 1:
+        placed.update(zip(free, misplaced))
+        value["attachmentsByRange"] = {"{%d, 1}" % offset: ref for offset, ref in placed.items()}
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file")
-    ap.add_argument("-o", "--output", required=True, help="where to write the fixed .shortcut")
-    ap.add_argument("--target", choices=["ios", "macos", "both"], default="ios")
-    ap.add_argument("--min-os", type=int, default=26)
+    ap.add_argument("-o", "--output", required=True, help="where to write the repaired shortcut")
+    ap.add_argument("--target", choices=["ios", "macos", "both"], default="ios", help="ios covers iPhone and iPad (default)")
+    ap.add_argument("--min-os", type=int, help="oldest OS version the shortcut has to run on, such as 18")
     args = ap.parse_args()
 
     plist = lint.load_any(args.file)
+    fixed = fix(plist)
     targets = ["ios", "macos"] if args.target == "both" else [args.target]
-    before = {t: lint.validate(plist, target=t, min_os=args.min_os) for t in targets}
-
-    fixed = fix(plist, args.target, args.min_os)
-
-    # optional input-classes default is opt-in only
-    if not fixed.get("WFWorkflowInputContentItemClasses"):
-        pass  # never invent input classes silently
-
-    after = {t: lint.validate(fixed, target=t, min_os=args.min_os) for t in targets}
-    for t in targets:
-        print("target %s: before %s -> after %s" % (
-            t,
-            "%dE/%dW" % (len(before[t].by("error")), len(before[t].by("warning"))),
-            "%dE/%dW" % (len(after[t].by("error")), len(after[t].by("warning"))),
-        ))
-    remaining = [f for t in targets for f in after[t].by("error")]
-    if remaining:
-        print("\nRefusing to write: %d error(s) need a design fix, machine repair cannot guess them:" % len(remaining))
-        for f in remaining:
-            print("  [%s] %s" % (f["code"], f["message"]))
-        print("\nFix the spec/source, or edit the file with scripts/inspect_shortcut.py --json as your map.")
-        sys.exit(1)
-
-    with open(args.output, "wb") as fh:
-        plistlib.dump(fixed, fh, fmt=plistlib.FMT_BINARY)
-    print("wrote %s (lint-clean for target(s): %s)" % (args.output, ", ".join(targets)))
+    before, left = ([error for target in targets for error in lint.validate(each, target, args.min_os).by("error")]
+                    for each in (plist, fixed))
+    if left:
+        print("Nothing written. %d of %d error(s) repaired; these need a decision:" % (len(before) - len(left), len(before)))
+        for error in left:
+            print("  " + lint.describe(error))
+        return 1
+    with open(args.output, "wb") as file:
+        plistlib.dump(fixed, file, fmt=plistlib.FMT_BINARY)
+    print("Wrote %s, unsigned. %d error(s) repaired, none left." % (args.output, len(before)))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
