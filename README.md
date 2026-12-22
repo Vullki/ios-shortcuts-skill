@@ -160,6 +160,6 @@ To change the skill itself, see [CONTRIBUTING.md](CONTRIBUTING.md). What is new:
 
 ## License
 
-[MIT](LICENSE) · Built by [Vullki](https://vullki.com)
+[MIT](LICENSE) · Built by [VULLKI](https://vullki.com)
 
 This project is not affiliated with Apple. iPhone, Mac, Siri and iCloud are trademarks of Apple Inc.
