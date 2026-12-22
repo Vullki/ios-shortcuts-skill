@@ -37,10 +37,12 @@ from signed_file import MAGIC, SignedFileError, read_signed_plist  # noqa: E402
 from validate_shortcut import validate  # noqa: E402
 
 SERVER = "https://sign.shortcuty.app/api/v1/sign"
+WEB_PAGE = "https://sign.shortcuty.app"
 MAX_UPLOAD = 25 * 1024 * 1024
 MAX_DOWNLOAD = 64 * 1024 * 1024
 TIMEOUT = 180
 ATTEMPTS = 3
+RETRY_ON = (403, 429, 503)     # its firewall sometimes refuses a program at first; the other two mean "busy"
 
 # What decides how a shortcut behaves. Signing must return all of it unchanged.
 BEHAVIOUR = ("WFWorkflowActions", "WFWorkflowImportQuestions", "WFWorkflowTypes", "WFWorkflowNoInputBehavior",
@@ -111,7 +113,14 @@ def run(args):
         if args.accept_upload != code:
             ask_first(plist, installed_name(output), len(data), host, code, args.accept_upload)
             return 3
-        signed = hosted_sign(args.server, host, data)
+        try:
+            signed = hosted_sign(args.server, host, data)
+        except SignError as exc:
+            if args.server != SERVER:
+                raise
+            raise SignError("%s\nThe same service also signs in any browser, on a computer or on the iPhone:\n"
+                            "  open %s, choose %s,\n  and save the signed file as %s"
+                            % (exc, WEB_PAGE, args.source, output.name)) from None
         how = "by %s" % host
         how += check_result(plist, signed, args.allow_unverified)
 
@@ -225,7 +234,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 def hosted_sign(server, host, data):
     request = Request(server, data=data, headers={"Content-Type": "application/octet-stream",
-                                                  "Accept": "application/octet-stream"})
+                                                  "Accept": "application/octet-stream",
+                                                  "User-Agent": "shortcut-signer/2.0"})
     for attempt in range(1, ATTEMPTS + 1):
         try:
             with build_opener(NoRedirect()).open(request, timeout=TIMEOUT) as answer:
@@ -234,7 +244,7 @@ def hosted_sign(server, host, data):
             break
         except HTTPError as exc:
             with exc:
-                if exc.code in (429, 503) and attempt < ATTEMPTS:
+                if exc.code in RETRY_ON and attempt < ATTEMPTS:
                     wait = exc.headers.get("Retry-After", "")
                     time.sleep(min(int(wait), 30) if wait.isdecimal() else 2 * attempt)
                     continue

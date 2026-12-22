@@ -264,11 +264,36 @@ class RefusesWrongResults(SigningCase):
         self.refused(*[busy] * 10, words=["signing_queue_full"])
         self.assertEqual(len(self.service.received), 3)
 
+    def test_a_firewall_page_is_retried(self):
+        page = Answer(b"<html>Sorry, you have been blocked</html>", 403, "text/html")
+        self.service.answers = [page]
+        code, text = self.sign_hosted()
+        self.assertEqual(code, 0, text)
+
+    def test_a_firewall_that_keeps_refusing(self):
+        page = Answer(b"<html>Sorry, you have been blocked</html>", 403, "text/html")
+        self.refused(page, page, page, words=["HTTP 403"])
+
+    def test_a_refused_file_is_not_retried(self):
+        self.refused(Answer.error(422, "invalid_workflow", "No actions."))
+        self.assertEqual(len(self.service.received), 1)
+
     def test_a_redirect_is_not_followed(self):
         other = LocalService()
         self.addCleanup(other.close)
         self.refused(Answer(b"", 307, Location=other.url), words=["307"])
         self.assertEqual(other.received, [])
+
+    def test_the_default_service_also_has_a_web_page(self):
+        approval = self.approval(server=sign.SERVER)
+        with patch.object(sign, "hosted_sign", side_effect=sign.SignError("It is busy.")):
+            code, text = self.run_tool("--backend", "hosted", "--accept-upload", approval, server=sign.SERVER)
+        self.assertEqual(code, 1)
+        for expected in ("It is busy.", "https://sign.shortcuty.app", str(self.source), "Say Hello.shortcut"):
+            self.assertIn(expected, text)
+
+    def test_another_service_is_never_swapped_for_the_default_one(self):
+        self.assertNotIn("shortcuty", self.refused(Answer.error(500, "internal_error", "Sorry.")).lower())
 
     def test_no_connection(self):
         self.service.close()
