@@ -59,6 +59,13 @@ def add_text(b, step):
                                    "Text": step["importQuestion"], "DefaultValue": text})
 
 
+def add_ask(b, step):
+    kind = step.get("inputType", "Text")
+    default = "WFAskActionDefaultAnswer" + ("" if kind == "Text" else str(kind).replace(" and ", "And"))  # each kind has its own
+    b.raw(A + "ask", {"WFAskActionPrompt": step.get("prompt"), "WFInputType": kind, default: step.get("default"),
+                      "WFAllowsMultilineText": step.get("multiline")}, step.get("as"))
+
+
 def add_download(b, step):
     bodies = {"json": ("JSON", "WFJSONValues"), "form": ("Form", "WFFormValues"), "body": ("File", "WFRequestVariable")}
     given = [key for key in bodies if key in step]
@@ -70,6 +77,34 @@ def add_download(b, step):
     for key in given:
         fields.update({"WFHTTPBodyType": bodies[key][0], bodies[key][1]: step[key]})
     b.raw(A + "downloadurl", {**fields, **step.get("extra", {})}, step.get("as"))
+
+
+WHATSAPP = {"BundleIdentifier": "net.whatsapp.WhatsApp", "Name": "WhatsApp", "TeamIdentifier": "57T9237FN3",
+            "IntentClassName": "INSendMessageIntent"}
+
+
+def whatsapp_contact(number):
+    """A recipient as a contact card, the form that is proven to reach WhatsApp on an iPhone."""
+    number = re.sub(r"[\s().-]", "", str(number))
+    if not re.fullmatch(r"\+\d{8,15}", number):
+        raise SpecError('WhatsApp needs a phone number with its country code, such as "+15555550100". For a number the iPhone '
+                        'asks for, open "https://wa.me/{number}?text={message}" instead.')
+    card = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;%s;;;\r\nFN:%s\r\nTEL;TYPE=CELL:%s\r\nEND:VCARD\r\n" % (number, number, number)
+    return {"WFContactData": card.encode(), "WFContactMultivalue": 0, "WFContactProperty": 3}
+
+
+def add_message(b, step):
+    fields = {"WFSendMessageContent": step["content"], "WFSendMessageActionRecipients": step.get("recipients"),
+              "ShowWhenRun": step.get("showWhenRun", False)}
+    app = step.get("app")
+    if app == "WhatsApp":
+        to = step["recipients"]
+        cards = [whatsapp_contact(number) for number in (to if isinstance(to, list) else [to])]
+        fields.update(IntentAppDefinition=dict(WHATSAPP), WFSendMessageActionRecipients={
+            "Value": {"WFContactFieldValues": cards}, "WFSerializationType": "WFContactFieldValue"})
+    elif app is not None:
+        raise SpecError('"app" can only be "WhatsApp". Without it, the message goes out as iMessage or SMS.')
+    b.raw(A + "sendmessage", fields, step.get("as"))
 
 
 def add_calculate(b, step):
@@ -88,8 +123,7 @@ VERBS = {
                   title="", cancel=False),
     "notify": verb("notification", {"title": "WFNotificationActionTitle", "body": "WFNotificationActionBody",
                                     "sound": "WFNotificationActionSound"}, sound=True),
-    "ask": verb("ask", {"prompt": "WFAskActionPrompt", "inputType": "WFInputType", "default": "WFAskActionDefaultAnswer",
-                        "multiline": "WFAllowsMultilineText"}, inputType="Text"),
+    "ask": ({"prompt", "inputType", "default", "multiline"}, add_ask),
     "setvar": verb("setvariable", {"name": "WFVariableName", "input": "WFInput"}),
     "getvar": ({"name"}, lambda b, s: b.raw(A + "getvariable", {"WFVariable": "$var:" + s["name"]}, s.get("as", s["name"]))),
     "url": verb("url", {"url": "WFURLActionURL"}),
@@ -108,8 +142,7 @@ VERBS = {
         "input": "WFInput", "find": "WFReplaceTextFind", "replace": "WFReplaceTextReplace", "caseSensitive": "WFReplaceTextCaseSensitive",
         "regex": "WFReplaceTextRegularExpression"}, input="$input", replace="", caseSensitive=False, regex=False),
     "calculate": ({"input", "operation", "operand"}, add_calculate),
-    "sendmessage": verb("sendmessage", {"content": "WFSendMessageContent", "recipients": "WFSendMessageActionRecipients",
-                                        "showWhenRun": "ShowWhenRun"}, showWhenRun=False),
+    "sendmessage": ({"recipients", "content", "app", "showWhenRun"}, add_message),
     "if": ({"input", "condition", "compare", "group"},
            lambda b, s: b.if_begin(s.get("input"), s.get("condition", 100), s.get("compare"), s.get("group"))),
     "else": ({"group"}, lambda b, s: b.otherwise(s.get("group"))),

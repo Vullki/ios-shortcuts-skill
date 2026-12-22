@@ -436,6 +436,20 @@ class Root(LintCase):
         self.assertIn("I_NOT_IN_SHARE_SHEET", self.codes(wf(use), "info"))
         self.assertNotIn("I_NOT_IN_SHARE_SHEET", self.codes(wf(use, WFWorkflowTypes=["ActionExtension"]), "info"))
 
+    def test_import_questions_have_to_point_at_their_action(self):
+        def said(index, key="WFTextActionText"):
+            question = {"ActionIndex": index, "Category": "Parameter", "ParameterKey": key, "Text": "Whose number?", "DefaultValue": ""}
+            plist = wf(act("comment", WFCommentActionText="Hi"), TEXT, act("com.example.App.DoIt", thing="x"), SHOW, WFWorkflowImportQuestions=[question])
+            return [f["message"] for f in validate(plist).items if f["code"] == "W_IMPORT_QUESTION"]
+        self.assertEqual(said(1), [])
+        self.assertEqual(said(2), [], "the fields of other apps are unknown")
+        folder = wf(act("folder", UUID=U1), SHOW, WFWorkflowImportQuestions=[{"ActionIndex": 0, "ParameterKey": "WFFolder", "Text": "Which folder?"}])
+        self.assertNotIn("W_IMPORT_QUESTION", validate(folder).codes())
+        self.assertIn('"Whose number?" fills WFTextActionText of action 0 (Comment), which has no such field. Set its ActionIndex to 1.', said(0)[0])
+        self.assertIn("there is no action 9", said(9)[0])
+        self.assertIn("which has no such field.", said(0, "Nonsense")[0])
+
+
 
 class Fixer(LintCase):
     TEXT_ID = 2

@@ -37,6 +37,8 @@ TAKES = {
     "app": 'the app: {"BundleIdentifier": "com.apple.mobilesafari", "Name": "Safari", "TeamIdentifier": "0000000000"}',
     "choice": "one of the choices the app shows, as text",
     "if input": 'a variable: "{name}"',
+    "filter": 'conditions that all have to be true: [["Is Completed", "is", false], ["Due Date", "is today"]]. '
+              'The properties: references/file-format.md, "Find actions"',
     "condition code": "a comparison, such as 100 (has any value) or 99 (contains)",
     "conditions": "copy its shape from a shortcut made in the app",
     "other": "copy its shape from a shortcut made in the app",
@@ -50,7 +52,7 @@ CONDITIONS = {
     1000: "is in the next", 1001: "is in the last", 1002: "is today", 1003: "is between",
 }
 _OTHER_WORDS = {"equals": 4, "is equal to": 4, "does not equal": 5, "is not equal to": 5, "less than": 0,
-                "greater than": 2, "exists": 100, "does not exist": 101, "starts with": 8}
+                "greater than": 2, "is before": 0, "is after": 2, "exists": 100, "does not exist": 101, "starts with": 8}
 
 
 def condition_code(words):

@@ -116,7 +116,7 @@ def token_string(text, refs):
 
 def variable_name(ref):
     return str(ref.get("OutputName") or ref.get("VariableName")
-               or {"ExtensionInput": "Shortcut Input"}.get(ref.get("Type"), ref.get("Type")))
+               or {"ExtensionInput": "Shortcut Input", "CurrentDate": "Current Date"}.get(ref.get("Type"), ref.get("Type")))
 
 
 def spell_out(value, name=variable_name):
@@ -177,12 +177,21 @@ class SpecError(ValueError):
 
 IN_BRACES = re.compile(r"\{\{([^{}\n]+)\}\}|\{([^{}\n]+)\}")
 NAME = re.compile(r"[^\W\d]\w*(?: \w+)*")  # what in braces has to be a variable; {"a": 1} and {1,3} are just text
+BUILT_IN = {"input": "ExtensionInput", "now": "CurrentDate"}  # {input} and {now} are there without an action
 
 # A field that only takes a variable gets one: the value goes into an action of its own first.
 # type of the value -> (action, field, name of its output)
 HOLDERS = {str: ("gettext", "WFTextActionText", "Text"), int: ("number", "WFNumberActionNumber", "Number"),
            float: ("number", "WFNumberActionNumber", "Number"), list: ("list", "WFItems", "List"),
            dict: ("dictionary", "WFItems", "Dictionary")}
+
+# The conditions of Find actions. Some lists start with conditions the app never removes, some properties are a choice from a menu.
+FIRST_CONDITIONS = {"calendarevents": '["Start Date", "is today"]',
+                    "health.quantity": '["Type", "is", "Steps"], ["Start Date", "is in the last", [7, "days"]]'}
+MENU_PROPERTIES = {"reminders": ("List", "Priority"), "calendarevents": ("Calendar",), "music": ("Media Kind",),
+                   "photos": ("Media Type", "Photo Type"), "health.quantity": ("Type", "Source")}
+NO_UNIT = ("reminders", "calendarevents", "music", "health.quantity")  # the other Find actions write "Unit": 4 with every value
+UNITS = {"seconds": 128, "minutes": 64, "hours": 32, "days": 16, "weeks": 8192, "months": 8, "years": 4}
 
 
 class ShortcutBuilder:
@@ -230,11 +239,14 @@ class ShortcutBuilder:
     def _field(self, identifier, key, value):
         kind = field_kind(identifier, key)
         if isinstance(value, dict) and ("WFSerializationType" in value or "Variable" in value):
-            return self._nested(value)  # already in the shape of the app
+            value = self._nested(value)  # already in the shape of the app
+            return {"Type": "Variable", "Variable": value} if kind == "if input" and "Variable" not in value else value
         if kind in ("text", "date"):
             return self._text(value, loose=key in BRACES_BELONG)
         if kind == "plain text":
             return value
+        if kind == "filter":
+            return self._filter(identifier.split(".filter.")[-1], value)
         write = {
             "variable": self._input, "if input": self._if_input, "number": self._number, "bare number": self._number,
             "number or text": self._number, "switch": self._switch, "dictionary": self._dictionary, "list": self._list,
@@ -248,8 +260,8 @@ class ShortcutBuilder:
         """The variable behind {name}, or None."""
         if name in self.refs:
             return self.refs[name]
-        if name == "input":
-            return {"Type": "ExtensionInput"}
+        if name in BUILT_IN:
+            return {"Type": BUILT_IN[name]}
         return variable_ref(name) if LOOP_VARIABLE.fullmatch(name) else None
 
     def _unknown(self, name):
@@ -389,6 +401,60 @@ class ShortcutBuilder:
             kind, key = (2, "emailaddress") if "@" in address else (1, "phonenumber")
             entries.append({"EntryType": kind, "SerializedEntry": {"link.contentkit." + key: address}})
         return {"Value": {"WFContactFieldValues": entries}, "WFSerializationType": "WFContactFieldValue"}
+
+    def _filter(self, what, value):
+        """The conditions of a Find action: a list when all have to be true, {"any": [...]} when one is enough."""
+        rows = value.get("any") if isinstance(value, dict) else value
+        if not isinstance(rows, list) or not all(isinstance(row, list) and len(row) in (2, 3) for row in rows):
+            raise SpecError('takes a list of conditions such as [["Title", "contains", "milk"], ["Due Date", "is today"]], '
+                            'or {"any": [...]} when one of them is enough.')
+        made = [self._filter_row(what, *row) for row in rows]
+        if what in FIRST_CONDITIONS:
+            first = json.loads("[%s]" % FIRST_CONDITIONS[what])
+            if [row["Property"] for row in made[:len(first)]] != [row[0] for row in first] or made[len(first) - 1]["Operator"] < 1000:
+                raise SpecError("the conditions have to start with %s, or another period." % FIRST_CONDITIONS[what])
+            for row in made[:len(first)]:
+                row.update(Bounded=True, Removable=False)
+        return {"Value": {"WFActionParameterFilterPrefix": 0 if isinstance(value, dict) else 1, "WFContentPredicateBoundedDate": False,
+                          "WFActionParameterFilterTemplates": made}, "WFSerializationType": "WFContentPredicateTableTemplate"}
+
+    def _filter_row(self, what, name, words, value=None):
+        code = self._condition(words)
+        if value is None and code not in (100, 101, 1002):
+            raise SpecError('"%s" needs a value to compare with.' % name)
+        if value is None:
+            values = {}
+        elif isinstance(value, bool):
+            values = {"Bool": value}
+        elif code == 1003:
+            if "Date" not in name or not isinstance(value, list) or len(value) != 2:
+                raise SpecError('"is between" compares with two dates, such as ["{start}", "{end}"].')
+            values = dict(zip(("Date", "AnotherDate"), map(self._date, value)))
+        elif isinstance(value, list) or code in (1000, 1001):
+            if not isinstance(value, list) or len(value) != 2 or value[1] not in UNITS:
+                raise SpecError('"%s" takes a number and a unit, such as [7, "days"]. Units: %s.' % (name, ", ".join(UNITS)))
+            values = {"Number": self._digits(value[0]), "Unit": UNITS[value[1]]}
+        elif "Date" in name:
+            values = {"Date": self._date(value)}
+        elif is_number(value) or code < 4:
+            values = {"Number": self._digits(value)}
+        elif name in MENU_PROPERTIES.get(what, ()) and code in (4, 5):
+            values = {"Enumeration": self._variable(value) or {"Value": value, "WFSerializationType": "WFStringSubstitutableState"}}
+        else:
+            values = {"String": self._text(value)}
+        if values and what not in NO_UNIT and "Date" not in values:
+            values.setdefault("Unit", 4)
+        return {"Property": name, "Operator": code, "Values": values, "Removable": True}
+
+    def _digits(self, value):
+        number = self._number(value)
+        return number if isinstance(number, dict) else str(number)
+
+    def _date(self, value):
+        variable = self._variable(value)
+        if not variable:
+            raise SpecError('a date here has to be a variable, such as "{start}", from an action like Date or Adjust Date.')
+        return variable
 
     def _shortcut(self, value):
         return self._variable(value) or (value if isinstance(value, dict) else {"workflowName": value, "isSelf": False})

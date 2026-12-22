@@ -15,11 +15,12 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from apple_actions import ACTIONS, CONDITIONS  # noqa: E402
-from shortcut_lib import A, BLOCKS, COUNT, EACH, IF, MENU, as_number, installed_name, spell_out, variable_name  # noqa: E402
+from shortcut_lib import A, BLOCKS, COUNT, EACH, IF, MENU, UNITS, as_number, installed_name, spell_out, variable_name  # noqa: E402
 from validate_shortcut import load_any  # noqa: E402
 
 try:  # keep emoji and UTF-8 printable on legacy Windows consoles (cp1252)
@@ -28,6 +29,10 @@ except Exception:
     pass
 
 ENDS = {IF: "End If", MENU: "End Menu", EACH: "End Repeat", COUNT: "End Repeat"}
+UNIT_NAMES = {number: name for name, number in UNITS.items()}
+# Where a condition holds what it compares with, best first: a condition can carry leftovers of an earlier setting.
+COMPARED = ("Bool", "Enumeration", "String", "Date", "AnotherDate", "Number", "WFConditionalActionString", "WFNumberValue", "WFAnotherNumber",
+            "WFDate", "WFAnotherDate")
 SHOWN_ELSEWHERE = {"UUID", "GroupingIdentifier", "WFControlFlowMode", "CustomOutputName", "WFMenuItemTitle", "WFMenuItemAttributedTitle"}
 
 
@@ -57,6 +62,35 @@ def short_class(name):
     return str(name).replace("WF", "").replace("ContentItem", "")
 
 
+def recipient(entry):
+    """Who a contact field holds: the number or address, or the name and numbers on a contact card."""
+    if not isinstance(entry, dict):
+        return plain(entry)
+    card = entry.get("WFContactData")
+    if not isinstance(card, bytes):
+        return ", ".join(str(plain(value)) for value in (entry.get("SerializedEntry") or entry).values())
+    card = card.decode("utf-8", "replace")
+    name = re.search(r"^FN[^:\n]*:(.*?)\s*$", card, re.M)
+    ways = ", ".join(re.findall(r"^(?:[\w-]+\.)?(?:TEL|EMAIL)[^:\n]*:(.*?)\s*$", card, re.M))
+    return ways if not name or name.group(1) == ways else "%s (%s)" % (name.group(1), ways) if ways else name.group(1)
+
+
+def condition(row):
+    """One condition of a Find action, or of an If with several of them, in words."""
+    values, code = row.get("Values", row), row.get("Operator", row.get("WFCondition"))
+    said = [str(row.get("Property") or plain(row.get("WFInput"))), CONDITIONS.get(code, "(condition %s)" % code)]
+    if code in (100, 101, 1002):
+        return " ".join(said)
+    given = [*(row.get("VariableOverrides") or {}).values(), *(values[key] for key in COMPARED if key in values)]
+    for value in map(plain, given[:2 if code == 1003 else 1]):
+        number = as_number(value) if isinstance(value, str) and ("Number" in values or "WFNumberValue" in values) else None
+        said.append(repr(value if number is None else number))
+    unit = values.get("Unit")
+    if "Number" in values and unit in UNIT_NAMES and (code in (1000, 1001) or unit != 4):  # 4 stands there without a meaning
+        said.append(UNIT_NAMES[unit])
+    return " ".join(said)
+
+
 def plain(value):
     """A value of the file as ordinary texts, numbers, lists and dictionaries, which print like JSON."""
     if isinstance(value, bytes):
@@ -70,9 +104,16 @@ def plain(value):
         return spell_out(inner, label)
     if kind == "WFTextTokenAttachment":
         return Variable(label(inner))
+    if kind == "WFContactFieldValue" and isinstance(inner, dict):
+        return [recipient(entry) for entry in inner.get("WFContactFieldValues", [])]
+    if kind == "WFQuantityFieldValue" and isinstance(inner, dict):
+        return Variable("%s %s" % (plain(inner.get("Magnitude")), inner.get("Unit")))
+    if kind == "WFContentPredicateTableTemplate" and isinstance(inner, dict):
+        joined = " and " if inner.get("WFActionParameterFilterPrefix", 1) else " or "
+        return Variable(joined.join(map(condition, inner.get("WFActionParameterFilterTemplates") or [])) or "no conditions")
     if value.get("Type") == "Variable" and "Variable" in value:
         return plain(value["Variable"])
-    if kind in ("WFNumberSubstitutableState", "WFArrayParameterState") or kind == "WFDictionaryFieldValue" and "WFSerializationType" in inner:
+    if kind in ("WFNumberSubstitutableState", "WFStringSubstitutableState", "WFArrayParameterState") or kind == "WFDictionaryFieldValue" and "WFSerializationType" in inner:
         return plain(inner)
     if kind == "WFDictionaryFieldValue":
         return {str(plain(item.get("WFKey"))): plain(item) for item in inner.get("WFDictionaryFieldValueItems", [])}

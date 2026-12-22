@@ -196,6 +196,7 @@ def validate(plist, target="ios", min_os=None):
     check_blocks(f, actions)
     check_references(f, actions, old)
     check_input(f, plist, actions)
+    check_questions(f, plist, actions)
     check_ending(f, actions)
     return f
 
@@ -484,6 +485,25 @@ def check_input(f, plist, actions):
     if any(ref["Type"] == "ExtensionInput" for _, _, params in actions for ref in references(params)):
         f.note("I_NOT_IN_SHARE_SHEET", "The shortcut uses Shortcut Input but is not in the share sheet. Add \"ActionExtension\" to its types, "
                                        "unless another shortcut or an automation gives it the input.")
+
+
+def check_questions(f, plist, actions):
+    """An import question finds its action by its place in the list, so adding an action above breaks it."""
+    idents, fields = {}, {}
+    for index, ident, params in actions:
+        known = ACTIONS.get(ident, {})
+        idents[index], fields[index] = ident, {*params, *known.get("fields", ()), *known.get("also", ())}
+    for question in plist.get("WFWorkflowImportQuestions") or []:
+        index, key = question.get("ActionIndex"), question.get("ParameterKey")
+        if index not in idents:
+            where = "but there is no action %s." % index
+        elif key not in fields[index] and idents[index] in ACTIONS:
+            where = "of action %d (%s), which has no such field." % (index, name_of(idents[index]))
+        else:
+            continue
+        right = [number for number in fields if key in fields[number]]
+        f.warn("W_IMPORT_QUESTION", 'The import question "%s" fills %s %s%s' % (
+            question.get("Text"), key, where, " Set its ActionIndex to %d." % right[0] if len(right) == 1 else ""))
 
 
 def check_ending(f, actions):

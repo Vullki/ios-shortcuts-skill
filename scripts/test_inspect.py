@@ -95,6 +95,48 @@ class Inspect(unittest.TestCase):
         shown = self.shown({"do": "raw", "identifier": "is.workflow.actions.gettext", "parameters": {"WFTextActionText": text}})
         self.assertIn("'<var:it.City> <var:it[a.b]> <var:it as Number> <var:it as yyyy>'", shown)
 
+    def test_the_current_date_has_its_name_from_the_app(self):
+        self.assertIn("       Text = 'At <Current Date>'", self.lines({"do": "show", "text": "At {now}"}))
+
+    def test_conditions_of_a_find_action_in_words(self):
+        self.assertEqual(self.lines({"do": "raw", "identifier": "is.workflow.actions.filter.calendarevents", "as": "Events", "parameters": {
+            "WFContentItemFilter": [["Start Date", "is in the next", [7, "days"]], ["Title", "contains", "{input}"], ["Calendar", "is", "Work"]]}}),
+            ["  0. Find Calendar Events (filter.calendarevents) -> Events",
+             "       WFContentItemFilter = Start Date is in the next 7 days and Title contains '<Shortcut Input>' and Calendar is 'Work'"])
+        self.assertIn("       WFContentItemFilter = Due Date is today or Is Completed is False", self.lines(
+            {"do": "raw", "identifier": "is.workflow.actions.filter.reminders", "parameters": {
+                "WFContentItemFilter": {"any": [["Due Date", "is today"], ["Is Completed", "is", False]]}}}))
+
+    def test_an_if_with_several_conditions_in_words(self):
+        given = {"Type": "Variable", "Variable": {"Value": {"Type": "ExtensionInput"}, "WFSerializationType": "WFTextTokenAttachment"}}
+        both = {"WFSerializationType": "WFContentPredicateTableTemplate", "Value": {"WFActionParameterFilterPrefix": 1, "WFActionParameterFilterTemplates": [
+            {"WFInput": given, "WFCondition": 99, "WFConditionalActionString": "cat"}, {"WFInput": given, "WFCondition": 100},
+            {"WFInput": given, "WFCondition": 2, "WFNumberValue": "3"}]}}
+        self.assertEqual(list(inspect_shortcut.action_lines([
+            {"WFWorkflowActionIdentifier": "is.workflow.actions.conditional", "WFWorkflowActionParameters": {"WFControlFlowMode": 0, "WFConditions": both}}])),
+            ["  0. If (conditional)",
+             "       WFConditions = <Shortcut Input> contains 'cat' and <Shortcut Input> has any value and <Shortcut Input> is greater than 3"])
+
+    def test_find_actions_of_older_versions(self):
+        rows = [{"Property": "Start Date", "Operator": 1000, "Number": 14, "Unit": 16, "VariableOverrides": {}, "Bounded": True},
+                {"Property": "Title", "Operator": 99, "VariableOverrides": {"stringValue": {"Value": {"Type": "Ask"}, "WFSerializationType": "WFTextTokenAttachment"}}}]
+        table = {"WFSerializationType": "WFContentPredicateTableTemplate", "Value": {"WFActionParameterFilterPrefix": 1, "WFActionParameterFilterTemplates": rows}}
+        self.assertEqual(str(inspect_shortcut.plain(table)), "Start Date is in the next 14 days and Title contains <Ask>")
+
+    def test_an_amount_with_its_unit(self):
+        self.assertIn("       WFDuration = 5 min", self.lines({"do": "raw", "identifier": "is.workflow.actions.adjustdate", "parameters": {
+            "WFDate": "{now}", "WFAdjustOperation": "Add", "WFDuration": {"amount": 5, "unit": "min"}}}))
+
+    def test_who_gets_a_message(self):
+        to = "       WFSendMessageActionRecipients = "
+        self.assertIn(to + "['+15555550100', 'ada@example.com']",
+                      self.lines({"do": "sendmessage", "recipients": ["+15555550100", "ada@example.com"], "content": "Hi"}))
+        self.assertIn(to + "['+15555550100']", self.lines({"do": "sendmessage", "app": "WhatsApp", "recipients": "+15555550100", "content": "Hi"}))
+        card = {"Value": {"WFContactFieldValues": [{"WFContactData": b"BEGIN:VCARD\nFN:Ada Lovelace\nTEL;type=HOME:555 0100\nEMAIL:ada@example.com\nEND:VCARD"}]},
+                "WFSerializationType": "WFContactFieldValue"}
+        self.assertIn(to + "['Ada Lovelace (555 0100, ada@example.com)']", self.lines(
+            {"do": "raw", "identifier": "is.workflow.actions.sendmessage", "parameters": {"WFSendMessageActionRecipients": card}}))
+
     def test_actions_of_other_apps_keep_their_whole_identifier(self):
         self.assertEqual(self.lines({"do": "raw", "identifier": "com.example.app.DoIt", "parameters": {"count": 2}}),
                          ["  0. com.example.app.DoIt", "       count = 2"])

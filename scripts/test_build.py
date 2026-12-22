@@ -194,6 +194,32 @@ class Fields(BuildCase):
         self.assertEqual(to("{input}"), att(INPUT))
         self.assertRefused("alone", raw("sendmessage", WFSendMessageActionRecipients=["{input}", "a@example.com"]))
 
+    def test_a_default_answer_goes_into_the_field_of_its_kind(self):
+        """The app keeps the default of a number, a link and a date apart, and shows nothing when it is in the field for texts."""
+        for kind, field, default in (
+                (None, "WFAskActionDefaultAnswer", "Rome"), ("Text", "WFAskActionDefaultAnswer", "Rome"),
+                ("Number", "WFAskActionDefaultAnswerNumber", 5), ("URL", "WFAskActionDefaultAnswerURL", "https://example.com"),
+                ("Date", "WFAskActionDefaultAnswerDate", "tomorrow"), ("Time", "WFAskActionDefaultAnswerTime", "9:00"),
+                ("Date and Time", "WFAskActionDefaultAnswerDateAndTime", "tomorrow at 9:00")):
+            step = {"do": "ask", "prompt": "?", "default": default, **({"inputType": kind} if kind else {})}
+            with self.subTest(kind=kind):
+                fields = self.actions(step)[0][1]
+                self.assertEqual({key: value for key, value in fields.items() if "Default" in key}, {field: default})
+
+    def test_whatsapp_messages(self):
+        def step(recipients, app="WhatsApp"):
+            return {"do": "sendmessage", "app": app, "recipients": recipients, "content": "Hi {input}"}
+        fields = self.last(step(["+1 (555) 555-0100", "+44 7700 900123"]))
+        self.assertEqual(fields["IntentAppDefinition"]["BundleIdentifier"], "net.whatsapp.WhatsApp")
+        self.assertEqual(fields["WFSendMessageContent"], tok("Hi " + PH, _3=INPUT))
+        cards = fields["WFSendMessageActionRecipients"]["Value"]["WFContactFieldValues"]
+        self.assertEqual([(card["WFContactMultivalue"], card["WFContactProperty"]) for card in cards], [(0, 3), (0, 3)])
+        self.assertIn(b"\r\nTEL;TYPE=CELL:+15555550100\r\nEND:VCARD\r\n", cards[0]["WFContactData"])
+        self.assertIn(b"\r\nTEL;TYPE=CELL:+447700900123\r\n", cards[1]["WFContactData"])
+        for other in ("{input}", "ada@example.com", "0555 555 010"):
+            self.assertRefused("country code.*wa.me", step(other))
+        self.assertRefused('"app" can only be "WhatsApp"', step("+15555550100", app="Signal"))
+
     def test_another_shortcut_by_name(self):
         fields = self.last(raw("runworkflow", WFWorkflow="Log Water"))
         self.assertEqual((fields["WFWorkflow"], fields["WFWorkflowName"]), ({"workflowName": "Log Water", "isSelf": False}, "Log Water"))
@@ -209,6 +235,67 @@ class Fields(BuildCase):
                    "WFSerializationType": "WFDictionaryFieldValue"}
         self.assertEqual(self.last(raw("dictionary", WFItems=by_hand))["WFItems"]["Value"]["WFDictionaryFieldValueItems"][0]["WFValue"],
                          tok("Hi " + PH, _3=INPUT))
+
+    def test_the_current_date(self):
+        now = {"Type": "CurrentDate"}
+        self.assertEqual(self.last({"do": "text", "text": "At {now}"})["WFTextActionText"], tok("At " + PH, _3=now))
+        self.assertEqual(self.last({"do": "setvar", "name": "Start", "input": "{now}"})["WFInput"], att(now))
+        self.assertEqual(self.last({"do": "text", "text": "x", "as": "now"}, {"do": "setclipboard", "input": "{now}"})["WFInput"]["Value"]["Type"], "ActionOutput")
+
+    def test_the_conditions_of_find_actions(self):
+        def rows(what, *conditions):
+            made = self.last(raw("filter." + what, WFContentItemFilter=list(conditions)))["WFContentItemFilter"]
+            self.assertEqual(made["WFSerializationType"], "WFContentPredicateTableTemplate")
+            self.assertEqual((made["Value"]["WFActionParameterFilterPrefix"], made["Value"]["WFContentPredicateBoundedDate"]), (1, False))
+            return made["Value"]["WFActionParameterFilterTemplates"]
+
+        def row(name, code, values, **fixed):
+            return {"Property": name, "Operator": code, "Values": values, "Removable": True, **fixed}
+
+        def chosen(value):
+            return {"Enumeration": {"Value": value, "WFSerializationType": "WFStringSubstitutableState"}}
+        self.assertEqual(
+            rows("reminders", ["Is Completed", "is", False], ["List", "is", "Groceries"], ["Title", "contains", "{input}"], ["Due Date", "is today"],
+                 ["Due Date", "is before", "{input}"], ["Due Date", "is between", ["{input}", "{input}"]]),
+            [row("Is Completed", 4, {"Bool": False}), row("List", 4, chosen("Groceries")), row("Title", 99, {"String": tok(PH, _0=INPUT)}),
+             row("Due Date", 1002, {}), row("Due Date", 0, {"Date": att(INPUT)}),
+             row("Due Date", 1003, {"Date": att(INPUT), "AnotherDate": att(INPUT)})])
+        self.assertEqual(
+            rows("photos", ["Is a Screenshot", "is", True], ["Media Type", "is", "Image"], ["Width", "is", 1280], ["Creation Date", "is after", "{input}"]),
+            [row("Is a Screenshot", 4, {"Bool": True, "Unit": 4}), row("Media Type", 4, {**chosen("Image"), "Unit": 4}),
+             row("Width", 4, {"Number": "1280", "Unit": 4}), row("Creation Date", 2, {"Date": att(INPUT)})])
+        self.assertEqual(
+            rows("music", ["Play Count", "is greater than", "{input}"], ["Duration", "is greater than", [30, "seconds"]], ["Album", "is", "Kind of Blue"]),
+            [row("Play Count", 2, {"Number": att(INPUT)}), row("Duration", 2, {"Number": "30", "Unit": 128}), row("Album", 4, {"String": "Kind of Blue"})])
+        fixed = {"Bounded": True, "Removable": False}
+        self.assertEqual(rows("calendarevents", ["Start Date", "is in the next", [7, "days"]], ["Calendar", "is", "Work"]),
+                         [row("Start Date", 1000, {"Number": "7", "Unit": 16}, **fixed), row("Calendar", 4, chosen("Work"))])
+        self.assertEqual(rows("health.quantity", ["Type", "is", "Steps"], ["Start Date", "is in the last", [2, "weeks"]]),
+                         [row("Type", 4, chosen("Steps"), **fixed), row("Start Date", 1001, {"Number": "2", "Unit": 8192}, **fixed)])
+
+    def test_any_condition_of_a_find_action_is_enough(self):
+        made = self.last(raw("filter.reminders", WFContentItemFilter={"any": [["Due Date", "is today"], ["Due Date", "is before", "{input}"]]}))
+        self.assertEqual(made["WFContentItemFilter"]["Value"]["WFActionParameterFilterPrefix"], 0)
+        self.assertEqual(len(made["WFContentItemFilter"]["Value"]["WFActionParameterFilterTemplates"]), 2)
+
+    def test_conditions_of_a_find_action_that_cannot_work(self):
+        def refused(message, what, *conditions):
+            self.assertRefused(message, raw("filter." + what, WFContentItemFilter=list(conditions)))
+        refused('start with.*"Start Date"', "calendarevents", ["Title", "contains", "x"])
+        refused('start with.*"Start Date"', "calendarevents", ["Start Date", "is after", "{input}"])
+        refused('start with.*"Type".*"Start Date"', "health.quantity", ["Start Date", "is today"])
+        refused("list of conditions", "photos", "Is a Screenshot")
+        refused('"Title" needs a value', "reminders", ["Title", "contains"])
+        refused("days, weeks", "reminders", ["Due Date", "is in the next", 7])
+        refused("days, weeks", "reminders", ["Due Date", "is in the next", [7, "sols"]])
+        refused("a variable", "reminders", ["Due Date", "is after", "tomorrow"])
+        refused("two dates", "photos", ["Width", "is between", [1, 2]])
+
+    def test_a_variable_with_a_detail_as_the_input_of_an_if(self):
+        city = att({"Type": "ExtensionInput", "Aggrandizements": [{"Type": "WFPropertyVariableAggrandizement", "PropertyName": "City"}]})
+        for given in (city, {"Type": "Variable", "Variable": city}):
+            fields = self.actions({"do": "if", "input": given, "condition": "is", "compare": "Rome"}, {"do": "endif"})[0][1]
+            self.assertEqual(fields["WFInput"], {"Type": "Variable", "Variable": city})
 
     def test_fields_and_actions_this_skill_does_not_know(self):
         fields = self.last({"do": "raw", "identifier": "com.example.App.DoItIntent",
