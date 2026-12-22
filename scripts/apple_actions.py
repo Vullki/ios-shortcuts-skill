@@ -1,0 +1,111 @@
+"""apple_actions.py — Apple's built-in Shortcuts actions: which exist, their fields, what each field takes.
+
+The list itself is assets/apple-actions.json (its "about" entry names the source). Agents read it
+through find_action.py; the linter and the builder read it through this module.
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+
+PREFIX = "is.workflow.actions."
+
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "apple-actions.json"),
+          encoding="utf-8") as _fh:
+    ACTIONS = json.load(_fh)["actions"]
+
+# What a field takes, worded as what to write in a build spec.
+TAKES = {
+    "text": 'text; {name} puts a variable in it',
+    "plain text": "text without variables",
+    "variable": 'a variable: "{name}"',
+    "text or variable": 'a variable "{name}", or text',
+    "number": 'a number, or a variable "{name}"',
+    "number or text": 'a number, or a variable "{name}"',
+    "bare number": 'a number without quotes, or a variable "{name}"',
+    "switch": "true or false",
+    "date": 'a date as text, such as "tomorrow at 9:00", or "{name}"',
+    "dictionary": 'a JSON object: {"key": "value"}',
+    "list": 'a JSON list of texts: ["one", "two"]',
+    "file": 'a variable that holds a file: "{name}"',
+    "shortcut": 'the name of the shortcut, as text',
+    "contacts": 'a phone number or email address, a list of them, or a variable "{name}"',
+    "quantity": 'an amount with its unit: {"amount": 5, "unit": "min"}',
+    "place": 'a variable that holds a location: "{name}"',
+    "app": 'the app: {"BundleIdentifier": "com.apple.mobilesafari", "Name": "Safari", "TeamIdentifier": "0000000000"}',
+    "choice": "one of the choices the app shows, as text",
+    "if input": 'a variable: "{name}"',
+    "condition code": "a comparison, such as 100 (has any value) or 99 (contains)",
+    "conditions": "copy its shape from a shortcut made in the app",
+    "other": "copy its shape from a shortcut made in the app",
+}
+
+# WFCondition of an If action -> how the app words it.
+CONDITIONS = {
+    0: "is less than", 1: "is less than or equal to", 2: "is greater than", 3: "is greater than or equal to",
+    4: "is", 5: "is not", 8: "begins with", 9: "ends with", 99: "contains", 999: "does not contain",
+    100: "has any value", 101: "does not have any value",
+    1000: "is in the next", 1001: "is in the last", 1002: "is today", 1003: "is between",
+}
+_OTHER_WORDS = {"equals": 4, "is equal to": 4, "does not equal": 5, "is not equal to": 5, "less than": 0,
+                "greater than": 2, "exists": 100, "does not exist": 101, "starts with": 8}
+
+
+def condition_code(words):
+    """The WFCondition number for a comparison written in words, or None."""
+    names = {**_OTHER_WORDS, **{name: code for code, name in CONDITIONS.items()}}
+    return {_squash(name): code for name, code in names.items()}.get(_squash(words))
+
+
+def field_kind(identifier, key):
+    """What a field takes: a key of TAKES, a list of allowed choices, or None when the field is unknown."""
+    field = ACTIONS.get(identifier, {}).get("fields", {}).get(key)
+    return field[1] if field else None
+
+
+def _squash(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _spellings():
+    """Every way an action may be written, squashed: its identifier and its name in the app."""
+    out = {}
+    for identifier, action in ACTIONS.items():
+        if action.get("old"):
+            continue
+        for name in (identifier.replace(PREFIX, ""), action["name"]):
+            out.setdefault(_squash(name), identifier)
+    return out
+
+
+def closest(identifier):
+    """The real action an invented identifier most likely means, or None."""
+    wanted, known = _squash(identifier.replace(PREFIX, "")), _spellings()
+    if wanted in known:
+        return known[wanted]
+    match = difflib.get_close_matches(wanted, known, n=1, cutoff=0.7)
+    return known[match[0]] if match else None
+
+
+def search(words, limit=12):
+    """Identifiers of the actions that fit some words, best first."""
+    exact = _spellings().get(_squash(words.replace(PREFIX, "")))
+    wanted = [w for w in re.split(r"[^a-z0-9]+", words.lower().replace(PREFIX, "")) if w]
+    scored = []
+    for identifier, action in ACTIONS.items():
+        if action.get("old"):
+            continue
+        name, short = action["name"].lower(), identifier.replace(PREFIX, "").lower()
+        fields = _squash(" ".join(label for label, _ in action["fields"].values()))
+        score = hits = 0
+        for word in wanted:
+            points = (4 if word in re.split(r"[^a-z0-9]+", name) else 3 if word in _squash(name)
+                      else 2 if word in _squash(short) else 1 if word in fields else 0)
+            score, hits = score + points, hits + (points > 0)
+        if identifier == exact:
+            scored.append((-1000, 0, identifier))
+        elif hits:
+            scored.append((-hits * 10 - score, len(name), identifier))
+    return [identifier for _, _, identifier in sorted(scored)[:limit]]
