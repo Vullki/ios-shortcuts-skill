@@ -1,283 +1,192 @@
-# Deploying, running, and debugging Shortcuts
+# Signing, installing and debugging
 
-## The signing gate — read this first
+- [What signing does](#what-signing-does)
+- [Agents without internet access](#agents-without-internet-access)
+- [Getting it onto the iPhone](#getting-it-onto-the-iphone)
+- [Ways to start it](#ways-to-start-it)
+- [Automations](#automations)
+- [Permissions](#permissions)
+- [Finding out what is wrong](#finding-out-what-is-wrong)
+- [On a Mac](#on-a-mac)
+- [Sources](#sources)
 
-| Step | Where | Notes |
+## What signing does
+
+iPhone, iPad and Mac only open shortcut files that carry a signature from Apple. Signing wraps the file and
+adds a certificate. The actions stay the same: `sign_shortcut.py` opens the signed file, compares it with the
+original, and throws it away if anything differs.
+
+| Who signs | Where | Good to know |
 |---|---|---|
-| Build a `.shortcut` | Anywhere (Windows/Linux/Mac) | A plist. Parseable and lintable. |
-| **Sign it** | macOS, Windows, Linux | Native on macOS; hosted Shortcuty signing otherwise. |
-| Import on iPhone/iPad | iOS 15+ | **Only signed files import.** |
-| Import on Mac | macOS 12+ | Unsigned files import fine on a Mac. |
-| Import unsigned file | iOS 13/14 only | Needs Settings → Shortcuts → **Allow Untrusted Shortcuts** (the toggle is grayed out until any shortcut has run once). |
+| Shortcuty's service (`--backend hosted`) | Any computer with internet access to `sign.shortcuty.app` | Free, no account, up to 25 MB. Needs the person's yes to the upload |
+| The same service, by hand | https://sign.shortcuty.app in any browser, or the free Shortcuty app on the iPhone | For agents without internet access |
+| Apple's own tool (`--backend native`) | A Mac that is signed in to iCloud | The shortcut goes to Apple only |
+| Another service (`--server URL`) | Any computer | It has to answer like [Shortcuty's API](https://github.com/Shortcuty/Signing-Server-API-Documentation) |
 
-Consequences worth stating plainly to a user:
+**A signed shortcut is public.** Whoever signs it, Apple keeps a readable copy on iCloud, and the link to it
+is what `sign_shortcut.py` prints. Anyone with the file or the link can read every text in the shortcut, so
+phone numbers, addresses, passwords and API keys belong in an `importQuestion`. When a shortcut is already
+signed with a key in it, tell the person to replace that key.
 
-1. Use `python scripts/sign_shortcut.py In.shortcut -o "Out signed.shortcut"`.
-   The command lints first and uses native signing on macOS when available.
-2. Hosted signing uploads the unsigned file to Shortcuty. Get explicit consent
-   the first time, and don't promise a signed file until the command succeeds.
+**The name.** The iPhone takes the name from the file: `Say Hello.shortcut` becomes "Say Hello". Keep the file
+name when you move, upload or send it.
 
-3. If `shortcuts sign` rejects a generated plist ("isn't in the correct
-   format"): convert first (`plutil -convert binary1 in -o out`), run the
-   linter and fix everything it flags, or build a one-action skeleton in
-   Shortcuts.app, export it, and modify that plist.
+**The certificate** lasts about 13 months. Shortcuts that are installed keep working; sign a file again before
+sharing it when it is older than a year.
 
-```bash
-# on the Mac
-shortcuts sign --mode anyone --input "In.shortcut" --output "Out signed.shortcut"
-shortcuts sign --mode people-who-know-me --input "In.shortcut" --output "Out signed.shortcut"
-```
+**Only for people I know.** `--mode people-who-know-me` needs a Mac. The file opens only for people who have
+the signer in their contacts, it holds the signer's contact details, and the receiver has to turn on
+**Private Sharing** in the settings of the Shortcuts app.
 
-## Delivery channels
+**When it fails**, the message of the script names the reason and the next step. It repeats a failed request by
+itself. On a Mac, Apple's tool also fails inside a sandbox and on build servers, because they have no iCloud.
 
-Ranked by what the user is most likely to want.
+## Agents without internet access
 
-### 1. iCloud link (best for sharing with other people)
+Some agents work in a closed environment. The script then reports that it cannot reach the service, or gets
+"403" back. Where the person can allow `sign.shortcuty.app`:
 
-In Shortcuts.app: shortcut → Share → **Copy iCloud Link**. Produces
-`https://www.icloud.com/shortcuts/<uuid>`. The recipient taps it and gets an
-"Add Shortcut" prompt. Signing happens server-side. Caveat: the link is
-effectively public once sent.
+| Agent | Where |
+|---|---|
+| Claude Code, Codex, Cursor, Copilot, Gemini CLI, Antigravity and others on the person's computer | Approve the command when the agent asks |
+| Codex with the network turned off | `~/.codex/config.toml`: `network_access = true` under `[sandbox_workspace_write]` |
+| Cursor with a network policy | `networkPolicy.allow` in `~/.cursor/sandbox.json` |
+| Claude Code on the web | Environment > Network access > Limited > Allowed domains |
+| Claude apps and claude.ai | Settings > Capabilities > Allowed websites (paid plans; for teams, an owner does it) |
+| ChatGPT with work tools | Settings > Data controls > Work network access |
+| Copilot cloud agent | Repository Settings > Copilot > Internet access > Custom allowlist |
+| Claude API code execution, ChatGPT data analysis, claude.ai Free | Not possible, so the person signs by hand |
 
-### 2. Signed file (AirDrop / Files / Mail / Messages)
+**Signing by hand** takes a minute and works on the iPhone alone:
 
-Signed `.shortcut` → AirDrop to iPhone → tap → **Add Shortcut**. Also works
-from iCloud Drive via the Files app. Email/Messages attachments often land in
-a "you can't preview this" state — recipients must still tap through.
+1. Give the person the unsigned file and let them save it. On an iPhone it lands in the Files app.
+2. They open https://sign.shortcuty.app, choose that file, sign it, and download the result.
+3. They check the name: `Say Hello.shortcut`, without ".unsigned". Then they open it.
 
-### 3. iCloud sync (simplest, for the user's own devices)
+Or, when they have a computer with Python and this skill, give them one command:
+`python scripts/sign_shortcut.py "Say Hello.unsigned.shortcut"`.
 
-Create/edit on one device with iCloud sync on; it appears on the others.
-**Sync is eventual, not synchronous** — allow seconds to minutes. If it does
-not appear, toggle Shortcuts in Settings → iCloud → Show All → Shortcuts.
+## Getting it onto the iPhone
 
-### 4. Import from URL
+From the easiest to the last resort:
 
-`shortcuts://import-shortcut/?url=<encoded>&name=<name>` (optional
-`&silent=true`) — host the file somewhere reachable; on iOS 15+ the served
-file must be signed. RoutineHub's HubSign service can sign files without a
-Mac for public distribution.
+1. **The link or its QR code.** Signing prints an iCloud link and draws it as `Say Hello.qr.png`. On the iPhone,
+   tap the link, or point the camera at the QR code and tap what appears. Then tap **Get Shortcut**. If the
+   shortcut is called "input" there, tap **⋯** on it, tap the arrow next to the name, then **Rename**.
+2. **iCloud Drive.** On the computer, open https://www.icloud.com/iclouddrive, sign in, and upload the file. On
+   the iPhone, open **Files > Browse > iCloud Drive** and tap it. The iCloud app for Windows does the same from
+   File Explorer.
+3. **Email.** The person sends the file to themselves and taps the attachment in the Mail app. In another mail
+   app: touch and hold it, **Save to Files**, then tap it in Files.
+4. **A download link.** Put the file on any https address and open that in Safari: **Download**, then tap the
+   file in the downloads. GitHub releases replace the spaces in a file name with dots, which changes the name of
+   the shortcut; a file inside a repository keeps its name.
+5. **AirDrop**, from a Mac, iPhone or iPad.
+6. **A chat with themselves**, such as WhatsApp or Telegram: touch and hold the file, **Share > Shortcuts**.
 
-### URL schemes (for triggering, not installing)
+Every file ends in the same place: Shortcuts opens, describes what it does, and offers **Add Shortcut**. With
+import questions it is **Set Up Shortcut**, and the iPhone asks them one by one. When a preview opens instead,
+tap **Share > Shortcuts**.
 
-```
-shortcuts://run-shortcut?name=NAME&input=text&text=URLENCODED
-shortcuts://run-shortcut?name=NAME&input=clipboard
-shortcuts://open-shortcut?name=NAME
-shortcuts://create-shortcut
-shortcuts://gallery
-shortcuts://automations
-```
+Send the file as it is: not zipped, with its name and its ending. After installing a new version, delete the
+old one if it is still there, and connect its automation and Home Screen icon to the new one.
 
-Use the **Run Shortcut action** to run a shortcut from inside another shortcut —
-the URL scheme crosses an app boundary and loses context. `run-shortcut`
-supports x-callback-url (`x-success`, `x-cancel`, `x-error`). The legacy
-`workflow://` scheme still works as an alias.
+## Ways to start it
 
-## Running from the command line (macOS only)
+| Start | How the person sets it up |
+|---|---|
+| Siri | Nothing to set up: say the name of the shortcut |
+| Home Screen | **⋯** on the shortcut, **ⓘ**, **Add to Home Screen** |
+| Share Sheet | Works when the spec has `"types": ["ActionExtension"]`. By hand: **⋯**, **ⓘ**, **Show in Share Sheet** |
+| Widget, Control Center | Add the control or widget of the Shortcuts app and choose the shortcut |
+| Action button | Settings > Action Button > Shortcut |
+| Tap on the back of the iPhone | Settings > Accessibility > Touch > Back Tap |
+| By itself | [Automations](#automations) |
+| A web link or another app | `shortcuts://run-shortcut?name=Say%20Hello&input=text&text=Hi` |
 
-`/usr/bin/shortcuts` exists on macOS 12 (Monterey) and later. There is **no
-CLI on iOS**.
+Inside a shortcut, start another one with the **Run Shortcut** action. `shortcuts://import-shortcut` links only
+accept iCloud addresses on recent versions, so share the iCloud link itself.
 
-```bash
-shortcuts list                          # all shortcut names
-shortcuts list --folders                # folders instead
-shortcuts list --show-identifiers       # names + UUIDs (prefer UUIDs — names collide)
+## Automations
 
-shortcuts run "Name"                    # run by name
-shortcuts run "Name" -i in.jpg -o out   # input file -> output file (- repeatable, - = stdin/stdout)
-shortcuts run "Name" --output-type public.plain-text
+"Every morning", "when I arrive", "when I connect to the car": the person adds that trigger on their iPhone,
+after the shortcut is installed and has run once by hand. An automation belongs to one device; on other devices
+it arrives turned off.
 
-shortcuts view "Name"                   # open in the editor (launches the GUI)
-shortcuts sign --mode anyone -i in.shortcut -o out.shortcut
-```
+**iOS 27 and later**: open the shortcut, **Edit**, **Automation**, and choose the trigger. To let it run by
+itself, turn off **Confirm Before Run**, and under **ⓘ > Privacy** turn on **Allow Running When Locked**.
 
-Notes: `run`, `view`, and `sign` launch the Shortcuts.app GUI; only `list`
-works headless. There is no `shortcuts import` — import is GUI-only
-(`open -a Shortcuts file.shortcut`). Exit code is `0` on success, `1` on error.
+**iOS 17 to 26**: open the **Automation** tab, tap **+**, choose the trigger, choose **Run Immediately**, tap
+**Next**, and pick the shortcut. In older versions, turn off **Ask Before Running** instead.
 
-On Mac, shortcuts also live in `~/Library/Shortcuts/Shortcuts.sqlite` — the
-`ZDATA` column is a binary plist holding the action list.
+These can run without asking: time of day, alarm, sleep, arrive, leave, CarPlay, email, message, transaction,
+Wi-Fi, Bluetooth, Apple Watch workout, NFC, app, airplane mode, Do Not Disturb, Low Power Mode, battery level,
+charger, sound recognition.
 
-## Permissions the user must grant
+Build it for a locked iPhone with nobody looking: no questions, menus or alerts, no opening of apps, and a
+notification at the end. Make a second run harmless, because a trigger can fire twice.
 
-### "Allow Running Scripts" (required for script actions)
+## Permissions
 
-**Settings → Apps → Shortcuts → Advanced → Allow Running Scripts** on iOS 17+;
-**Settings → Shortcuts → Advanced** on iOS 16 and earlier. Required for: Run
-JavaScript on Web Page, Run Script over SSH, and (on Mac) Run Shell Script /
-Run AppleScript. Without it the shortcut fails with a security-settings error.
+- **The first run asks** for each thing the shortcut touches: contacts, location, photos, a website, another
+  app. Let the person run it once by hand and choose **Always Allow** before an automation relies on it.
+- **Refused by mistake**: **⋯** on the shortcut, **ⓘ**, **Privacy**.
+- **Scripts**: Run JavaScript on Web Page and Run Script over SSH need **Allow Running Scripts** under
+  Settings > Apps > Shortcuts > Advanced. Before iOS 18 it is Settings > Shortcuts > Advanced, on a Mac it is
+  Shortcuts > Settings > Advanced.
+- **Many files or photos at once** need **Allow Sharing Large Amounts of Data** in the same place.
 
-### Per-app data permissions
+## Finding out what is wrong
 
-**Settings → Privacy & Security → Photos → Shortcuts**. If Photos access is
-off, **Find Photos returns an empty list** — it does not error. Same shape of
-failure for Contacts, Health, and Calendar. Check this before concluding "the
-action is broken". Grant each permission on a first manual run.
+1. **Ask** for the exact message or a screenshot, the iOS version, how it was started, and with what.
+2. **Look at the installed shortcut**, since the person may have changed it: ask for its link (**Share**, then
+   **Copy iCloud Link**) and run `python scripts/inspect_shortcut.py <link>`. The link is public, so first let them
+   take out anything secret.
+3. **Check it**: `python scripts/validate_shortcut.py <file or link>`. [lint-rules.md](lint-rules.md) explains the
+   codes. For "it works on my Mac but not on my iPhone", run it with `--target macos` and with `--target ios`:
+   what appears only for `ios` is the reason. `--min-os 18` does the same for an older iOS.
+4. **Probe it**: put a `show` after the action you suspect, such as `"Step 3: [{result}]"`. The brackets make an
+   empty value visible. The first wrong value names the broken action.
+5. **Fix the spec**, build, sign and install again.
 
-### Automation permissions
+| What the person sees | What it usually is |
+|---|---|
+| "Importing unsigned shortcut files is not supported" or "Shortcut Cannot Be Opened" | The file is not signed |
+| A preview or text instead of the Shortcuts app | **Share > Shortcuts** opens it |
+| A field is empty in the editor | Wrong field name or shape: `E_INPUT_KEY`, `E_FIELD_SHAPE`, `E_MISSING_FIELD` |
+| The text shows `{name}` | The variable was never inserted: `W_LITERAL_PLACEHOLDER` |
+| A value is missing in the result | It comes from an action that has not run, or from the other side of an If: `E_DANGLING_REF`, `W_FORWARD_REF`, `W_UNSET_VARIABLE` |
+| An If always goes the same way | No input, or a comparison of the wrong kind: `E_COND_INPUT`, `E_COND_CODE`, `E_COND_LITERAL`. Show both values with a probe |
+| It adds instead of dividing | The sign has to be `÷`: `E_MATH_OP` |
+| Nothing happens at the end | It ends on an action that shows nothing: `W_NO_VISIBLE_OUTPUT`. For a notification: notifications of the Shortcuts app are off, or a Focus hides them |
+| It stops at one action | A permission was refused, or the action needs a Mac, a newer iOS or Apple Intelligence |
+| An API returns nothing useful | Show the whole answer of `download` first, then take values out of it with `getdict` |
+| It is missing from the Share Sheet | `ActionExtension` is missing, or its `inputClasses` do not fit what is shared |
+| An automation does not run | It is turned off, waits for confirmation, or asks something on a locked iPhone |
+| An old version keeps running | Two shortcuts have the same name. Delete the old one |
 
-- iOS 26 and earlier: Personal Automations live in the Automation tab;
-  iOS 27+: automations are built into shortcuts and sync between devices.
-- A shortcut triggered by an automation inherits that automation's permission
-  scope. "Run Immediately" (formerly disabling *Ask Before Running*) can be
-  reset by iOS updates or iCloud sync conflicts — re-check it first when an
-  automation goes quiet.
-- "Always Allow" on an automation permission prompt has been observed not to
-  persist, re-prompting on every run — a known Apple behaviour, worth flagging
-  rather than chasing.
-- Locked device, Low Power Mode, and an active Focus can silently suppress or
-  defer triggers/output — the shortcut may have *succeeded* while its
-  notification was silenced.
+## On a Mac
 
-### Share Sheet visibility
-
-A shortcut must be enabled in **Settings → Apps → Shortcuts → Share Sheet**
-and have at least one entry in `WFWorkflowInputContentItemClasses`, otherwise
-it never appears when sharing. It also only appears for content types it
-accepts.
-
-## Debugging playbook
-
-iOS has **no console** for Shortcuts. Debugging = offline linting + on-device
-probes. Work top-down; each step narrows the search.
-
-### 1. Reproduce with a minimal input
-
-Run the shortcut from the Shortcuts.app editor with the exact input that
-fails. Automations and Siri add variables and permissions a manual run does
-not — a shortcut that works manually can still fail as an automation. Debug
-the manual path first, then the trigger separately.
-
-### 2. Lint it — and diff the targets
-
-```bash
-py scripts/validate_shortcut.py <file.shortcut> --target ios --min-os 26
-```
-
-When a shortcut "works on my Mac but not on my iPhone", **lint it twice and
-diff the results**:
+Only macOS has a command line for Shortcuts; an iPhone has none.
 
 ```bash
-py scripts/validate_shortcut.py <file.shortcut> --target macos --min-os 26
-py scripts/validate_shortcut.py <file.shortcut> --target ios   --min-os 26
+shortcuts list                                  # names of all shortcuts
+shortcuts run "Say Hello" -i in.txt -o out.txt  # run one with an input file
+shortcuts view "Say Hello"                      # open it in the editor
+open "Say Hello.shortcut"                       # install a signed file
 ```
 
-Errors present only in the iOS run are platform bugs by definition. That diff
-*is* the diagnosis. Rule details and known false positives:
-`references/lint-rules.md`.
+A shortcut with the same name can make the Mac skip the installation without a word, so remove the old one
+first.
 
-### 3. Bisect with an inspection action
+## Sources
 
-Insert **Show Content** (formerly Show Result) after the suspect action.
-**Show Alert** is better for a step-by-step trace because its Cancel button
-can halt a destructive run. **Quick Look** (`is.workflow.actions.quicklook`)
-is the probe that never lies about types. Trace from the first action forward;
-the first probe that shows the wrong value identifies the failing action.
-Label probes with `DEBUG:` comments so they are easy to strip later.
-
-Gotchas: if Show Content shows *only the literal text* and not the variable,
-the variable was never produced — the bug is upstream. On some builds Show
-Content crashes on large payloads ("runner quit unexpectedly") — use Quick
-Look or Show Alert instead. **View Content Graph** shows a value's type,
-the fastest way to diagnose text-vs-number mismatches.
-
-### 4–7. Check types, wiring, permissions, environment
-
-- **Types** — text is not a number. Use Coerce Text to Number where needed.
-- **Wiring** — is the input attached to the right variable? Does the
-  referenced action actually run *before* this one, on this branch? An action
-  inside an untaken If branch produces no output.
-- **Permissions** — Allow Running Scripts; Privacy grants; automation scope.
-- **Environment** — locked device, background limits, Low Power Mode, network
-  availability, iCloud sync lag.
-
-### 8. Read the logs
-
-On the Mac, Console.app shows Shortcuts logs — filter by the `shortcuts` /
-`com.apple.shortcuts` subsystem. The **Logger for Shortcuts** app (Alex Hay)
-gives a real-time console via its Log Message actions.
-
-## Symptom → cause table
-
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| "Couldn't add shortcut" | Unsigned file on iOS 15+ | Sign on a Mac, or share via iCloud link |
-| Security-settings block (iOS 13/14) | Untrusted-shortcut block | Settings → Shortcuts → Allow Untrusted Shortcuts (run any shortcut once if grayed out) |
-| Import does nothing | Missing `WFWorkflowInputContentItemClasses` | Add input content classes |
-| Imported shortcut name is wrong | `WFWorkflowName` missing | Set it — otherwise the file name is used |
-| Shortcut missing from Share Sheet | Share Sheet toggle off, or no input classes | Enable in Settings; add input classes |
-| Shortcut empty / field blank in editor | Wrong input parameter key | Use the correct key (see `file-format.md`) |
-| Variable is empty downstream | Dangling/forward reference, name mismatch, untaken branch | Linter: `E_DANGLING_REF`, `W_FORWARD_REF`; compare names exactly (case-sensitive) |
-| If/loop misbehaves | `WFControlFlowMode` as string, unbalanced group, wrong end identifier | Linter catches all three; modes are ints 0/1/2 |
-| Text shows raw `￼` or `{name}` | Malformed token string (offset/length/placeholder) | Build with the spec builder; linter checks offsets |
-| "runner quit unexpectedly" | Show Result/Show Content crash on large or odd payloads | Replace with Quick Look or Show Alert |
-| Action produces nothing | Privacy permission denied (Photos, Contacts…) | Grant in Settings → Privacy & Security |
-| Script action refuses to run | "Allow Running Scripts" off | Enable in Settings → Apps → Shortcuts → Advanced |
-| Automation never fires | Trigger disabled/reset, corrupted trigger record after migration/update | Re-check Run Immediately; delete and recreate the trigger (keep the shortcut) |
-| Automation fires but asks every time | "Always Allow" not persisting (known Apple behaviour) | Accept the prompt; set the automation to run immediately |
-| Shortcut missing on second device | iCloud sync delay | Wait; toggle Shortcuts in iCloud settings; or share the file directly |
-| `shortcuts sign` fails | Not signed into iCloud (notarization) | Sign into iCloud, retry |
-| `shortcuts sign` rejects the file | Input is an XML plist, or malformed generated plist | `plutil -convert binary1` first; lint and fix |
-| Division computes wrong / adds instead | ASCII `/` instead of `÷` | Use U+00F7 (`scripts/fix_shortcut.py` repairs it) |
-| Text becomes a number (or vice versa) | Type coercion | Coerce explicitly; check with View Content Graph |
-| Nothing happens on run | Ends on a data action (`W_NO_VISIBLE_OUTPUT`) | Add Show Content / Show Alert / Show Notification at the end |
-| `shortcuts run` cannot find it | Name changed, or not in the library | Use `shortcuts list --show-identifiers` and the UUID |
-| Shortcut is slow | Network calls inside loops, huge lists, Get Web Page Contents on APIs | Cache responses in a variable; `downloadurl` + `detectdictionary`; extract sub-shortcuts |
-
-## Workflow when a device test fails
-
-1. Note the exact action index where it stops (counted from 0, as
-   `scripts/inspect_shortcut.py` numbers them).
-2. Inspect the file you actually shipped — not the spec — to confirm the plist
-   on disk matches your intent.
-3. Lint both targets; check the symptom table above for that action.
-4. Insert Quick Look / Show Content probes around it, rebuild, redeploy, rerun.
-5. Fix the root cause in the spec, rebuild, re-validate. Never hot-patch the
-   binary plist by hand — regenerate.
-
-## Improving an existing shortcut
-
-- **Name the actions.** Set `CustomOutputName` on every action whose output is
-  referenced. Unnamed outputs show as "Text" or "URL" in the variable picker,
-  which makes a 30-action shortcut unreadable.
-- **Add comments.** Plain-language `comment` actions are free and survive edits.
-- **Blueprint before building.** Metadata (input surfaces + fallback), numbered
-  actions with exact Apple names, explicit variable wiring and type coercions,
-  indented control flow. A good blueprint is what the user assembles by hand
-  when no Mac is available.
-- **Extract repeated blocks into their own shortcut** past ~25–50 actions and
-  call them with **Run Shortcut**, passing a single Dictionary payload.
-- **Set variables once, at the top.** Gather inputs into named variables and
-  reference those, instead of threading a value through many actions. Inside
-  `Repeat with Each`, persist loop results with Set/Add to Variable —
-  Repeat Results alone returns every iteration's last output.
-- **Guard optional data.** A dictionary key that may not exist gets an If
-  (`WFCondition` 100/101) before use, not an assumption. Check API responses
-  for values before writing files/notes, so a network timeout never overwrites
-  good data with blank.
-- **Isolate credentials.** Never hardcode API keys or tokens in shared
-  shortcuts — put them in a top config block bound to `WFWorkflowImportQuestions`,
-  or a config file the shortcut reads.
-- **Prefer built-in actions over scripts.** Faster, no "Allow Running Scripts"
-  dependency, works on iOS. Lists are **1-indexed** everywhere in Shortcuts.
-- **Make it idempotent.** If it can run twice (automation retrigger), make the
-  second run a no-op rather than a duplicate.
-- **Add an output action.** A shortcut that ends in a data action shows
-  nothing. End with **Show Content** or **Show Notification**.
-
-## Making it shareable (release checklist)
-
-1. Build: `py scripts/build_shortcut.py spec.json -o "Name.shortcut"` (auto-validates).
-2. Lint: `py scripts/validate_shortcut.py "Name.shortcut" --target ios --min-os 26` — 0 errors.
-3. Inspect: `py scripts/inspect_shortcut.py "Name.shortcut"` — eyeball the action list once.
-4. Set an icon (`WFWorkflowIconGlyphNumber` + `WFWorkflowIconStartColor`), a
-   clear name, input classes, and `WFWorkflowImportQuestions` for anything the
-   recipient must supply.
-5. Sign on a Mac (or import on the owner's device and Copy iCloud Link).
-6. Run once on device, grant permissions, watch for silent no-ops.
-7. Document the required OS version and device (Apple Intelligence actions
-   need iPhone 15 Pro or later).
-
-Apple's own caveat, worth passing on: *"Apple cannot verify the authenticity
-or behavior of shortcuts shared privately."*
+- Apple's Shortcuts User Guide: [sharing](https://support.apple.com/guide/shortcuts/share-shortcuts-apdf01f8c054/ios),
+  [automations](https://support.apple.com/guide/shortcuts/create-a-new-personal-automation-apdfbdbd7123/ios),
+  [privacy](https://support.apple.com/guide/shortcuts/adjust-privacy-settings-apd961a4fc65/ios),
+  [scripts](https://support.apple.com/guide/shortcuts/advanced-shortcuts-settings-apdfeb05586f/ios),
+  [running from another app](https://support.apple.com/guide/shortcuts/run-a-shortcut-from-another-app-apd163eb9f95/ios),
+  [links](https://support.apple.com/guide/shortcuts/run-a-shortcut-from-a-url-apd624386f42/ios),
+  [command line](https://support.apple.com/guide/shortcuts-mac/run-shortcuts-from-the-command-line-apd455c82f02/mac).
+- The iCloud copy, the certificate and the comparison of signed files: checked on files signed by Apple's tool
+  and by Shortcuty in December 2026.

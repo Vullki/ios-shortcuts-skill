@@ -1,336 +1,288 @@
-# Apple Shortcuts — file format & platform facts
+# The file format
 
-Everything here is reverse-engineered or documented by Apple; the format itself
-is **not** publicly specified by Apple. Treat it as a working reference, and
-verify against a real export when something looks off.
+A spec needs only two sections of this guide: [Find actions](#find-actions) and [Other apps' actions](#other-apps-actions).
+The rest is for editing a file, because the builder writes all of these shapes by itself.
 
-## What a `.shortcut` file is
+- [What a shortcut file is](#what-a-shortcut-file-is)
+- [Editing a file](#editing-a-file)
+- [Settings](#settings)
+- [Values](#values)
+- [Variables](#variables)
+- [Details of a variable](#details-of-a-variable)
+- [Blocks](#blocks)
+- [Conditions](#conditions)
+- [Find actions](#find-actions)
+- [Other apps' actions](#other-apps-actions)
+- [Easy to get wrong](#easy-to-get-wrong)
+- [Sources](#sources)
 
-A property list (plist). Three flavours matter:
+## What a shortcut file is
 
-| Form | Magic | Notes |
-|---|---|---|
-| Unsigned binary | `bplist00` | Parse it with `scripts/inspect_shortcut.py`. |
-| Unsigned XML | `<?xml` … `<plist>` | Also parseable; convert with `plutil -convert binary1` on a Mac. |
-| **Signed** | `AEA1` | Apple Encrypted Archive. **Cannot be parsed or linted.** |
+An unsigned `.shortcut` file is a property list, binary or XML: a few settings and the list of actions.
 
-**Signed vs unsigned is the single most important deployment fact.**
+A signed file starts with the letters `AEA1`. Inside is the same property list, compressed, behind a signature
+and a certificate. It is signed, not encrypted: `inspect_shortcut.py` and `validate_shortcut.py` open it on any
+computer. Any change breaks the signature, so work on an unsigned copy and sign that.
 
-- Since iOS 15, iOS **only imports signed** `.shortcut` files.
-- The native `shortcuts sign` command requires macOS. On Windows and Linux,
-  `scripts/sign_shortcut.py` can use the hosted Shortcuty signer after consent.
-- A signed file is an encrypted archive, so a signed `.shortcut` cannot be
-  linted or diffed directly. To inspect one, open it in Shortcuts.app on a Mac
-  and re-export (File → Export) to get a plain plist, or use the iCloud
-  `downloadURL` trick below.
+Shortcuts made before iOS 13 (`WFWorkflowClientVersion` below 1000) use older field names. The app and Apple's
+signing tool update them by themselves.
 
-## Root dictionary keys
+## Editing a file
 
-| Key | Type | Purpose |
-|---|---|---|
-| `WFWorkflowActions` | array of dict | **Required.** The ordered action list. |
-| `WFWorkflowName` | string | Recommended. If missing, the **file name** becomes the shortcut name on import. |
-| `WFWorkflowClientVersion` | int or string | Build number of the client that wrote it, e.g. `2773` or `"2700.0.4"`. |
-| `WFWorkflowClientRelease` | string | e.g. `"2773"`. |
-| `WFWorkflowMinimumClientVersion` | int | `900` = broad compat (iOS 14+). `1100`+ = iOS 15+ (implies signed-file import). |
-| `WFWorkflowMinimumClientVersionString` | string | String form of the above. |
-| `WFWorkflowIcon` | dict | `WFWorkflowIconGlyphNumber` + `WFWorkflowIconStartColor`. Both required for a custom icon. These are the **only** valid keys — a friendly key such as `glyph` or `color` is written verbatim by a naive builder, the shortcut imports with a generic icon, and nothing in the file says why. The spec builder accepts either form and normalises it; the linter reports unknown icon keys as `E_ICON_KEYS`. |
-| `WFWorkflowInputContentItemClasses` | array | Accepted input types — legacy `WF*ContentItem` names or UTIs such as `public.plain-text`, `public.url`, `public.image`. |
-| `WFWorkflowTypes` | array | Surfaces: `ActionExtension` (share sheet), `NCWidget`, `WatchKit`. `[]` = library only. |
-| `WFQuickActionSurfaces` | array | Where it appears as a Quick Action. |
-| `WFWorkflowImportQuestions` | array | Prompts shown on import: `{ActionIndex, Category:"Parameter", ParameterKey, Text, DefaultValue}` — the answer fills that action's parameter at add-time. |
-| `WFWorkflowHasOutputFallback` | bool | `false` default. |
-| `WFWorkflowHasShortcutInputVariables` | bool | `false` unless the shortcut declares input variables. |
+1. **Copy it as text**, in a new folder and under its own name, because the name of the file is the name of the
+   shortcut: `python scripts/inspect_shortcut.py "Old/Water.shortcut" --extract "New/Water.unsigned.shortcut"`
+2. **Find the action.** The numbers in the list of `inspect_shortcut.py` count from 0, in the order of
+   `WFWorkflowActions`.
+3. **Edit it**, and keep the parts together that belong together:
+   - `UUID`: later actions find a result through it. Keep it when you change an action.
+   - `attachmentsByRange`: when the text in front of a variable changes, correct the [offset](#variables).
+   - `GroupingIdentifier`: the parts of a [block](#blocks) share it. Add or remove all of them.
+   - `ActionIndex` in `WFWorkflowImportQuestions` is the number of the action that gets the answer. Correct it when
+     you add or remove an action above.
+4. **New actions**: write them as a small spec, build it with `--xml`, and copy their `<dict>` elements over. They
+   arrive in the right shape with new UUIDs. Where they use a result of the old shortcut, copy the reference to it.
+5. **Check**: `validate_shortcut.py` until it reports no errors, `inspect_shortcut.py` to read the result, then sign.
 
-Missing `WFWorkflowInputContentItemClasses` means the shortcut accepts nothing
-useful — a common cause of "it does nothing when run from the Share Sheet".
+For more than a few edits, use Python. `load_shortcut` opens signed files, unsigned files and iCloud links:
 
-## Action dictionary structure
+```python
+import plistlib, sys
+sys.path.insert(0, "/path/to/ios-shortcuts/scripts")
+from shortcut_lib import load_shortcut
 
+shortcut = load_shortcut("Old/Water.shortcut")
+for action in shortcut["WFWorkflowActions"]:
+    if action["WFWorkflowActionIdentifier"] == "is.workflow.actions.delay":
+        action["WFWorkflowActionParameters"]["WFDelayTime"] = 5
+with open("New/Water.unsigned.shortcut", "wb") as file:
+    plistlib.dump(shortcut, file)
 ```
+
+## Settings
+
+| Key | What it holds |
+|---|---|
+| `WFWorkflowActions` | The actions, in order. Each has `WFWorkflowActionIdentifier` and `WFWorkflowActionParameters` |
+| `WFWorkflowIcon` | `WFWorkflowIconGlyphNumber` and `WFWorkflowIconStartColor`. `assets/icons.json` has the numbers |
+| `WFWorkflowTypes` | Where it appears: `ActionExtension` (Share Sheet), `NCWidget`, `Watch`, `MenuBar`, `QuickActions`, `Sleep`, `WFWorkflowTypeShowInSearch` |
+| `WFWorkflowInputContentItemClasses` | What the Share Sheet may hand over, such as `WFURLContentItem` |
+| `WFWorkflowNoInputBehavior` | What happens without input, such as `{"Name": "WFWorkflowNoInputBehaviorGetClipboard", "Parameters": {}}` |
+| `WFWorkflowImportQuestions` | What the iPhone asks while installing: `ActionIndex`, `ParameterKey`, `Text` (the question), `DefaultValue`, and `Category`, which is always `Parameter` |
+| `WFWorkflowHasShortcutInputVariables` | `true` when an action uses the Shortcut Input |
+| `WFWorkflowClientVersion` | The version of the app that wrote the file |
+| `WFWorkflowMinimumClientVersion` | The oldest version of the app that can run it |
+
+A `WFWorkflowName` may be there, but signing removes it: the file name counts.
+
+## Values
+
+What a field takes is part of the action; `find_action.py` prints it. A field that gets the wrong shape stays empty
+on the iPhone, without any message.
+
+| Kind | In the file |
+|---|---|
+| Text | `"Hello"`, or a [text with variables](#variables) |
+| Variable | One [reference](#variables), nothing around it |
+| Number | `5` or `"5"`. `WFDelayTime` and `WFRepeatCount` only take the number `5`. A variable also fits |
+| Switch | `true` or `false`, never a text |
+| Choice | The English word from the app, such as `"Latest First"` |
+| Amount | `{"Value": {"Magnitude": "5", "Unit": "min"}, "WFSerializationType": "WFQuantityFieldValue"}` |
+| Contact | `{"Value": {"WFContactFieldValues": [...]}, "WFSerializationType": "WFContactFieldValue"}`. An entry is `{"EntryType": 1, "SerializedEntry": {"link.contentkit.phonenumber": "+15555550100"}}`, or `2` with `link.contentkit.emailaddress` |
+| List | `["one", "two"]`. An item with a variable is `{"WFItemType": 0, "WFValue": <text>}` |
+| Dictionary | See below |
+
+```json
 {
-  "WFWorkflowActionIdentifier": "is.workflow.actions.<name>",
-  "WFWorkflowActionParameters": {
-    "UUID": "<UPPERCASE-UUID>",        // unique per action; outputs are referenced by it
-    "CustomOutputName": "myVar",       // optional, friendly output name
-    ...action-specific WF* parameter keys...
-  }
+  "Value": {
+    "WFDictionaryFieldValueItems": [
+      {
+        "WFItemType": 0,
+        "WFKey": { "Value": { "string": "city" }, "WFSerializationType": "WFTextTokenString" },
+        "WFValue": { "Value": { "string": "Rome" }, "WFSerializationType": "WFTextTokenString" }
+      }
+    ]
+  },
+  "WFSerializationType": "WFDictionaryFieldValue"
 }
 ```
 
-- Third-party App Intents use their own bundle-style identifiers; those cannot
-  be validated locally.
-- `UUID` — **uppercase** 8-4-4-4-12 hex, unique per action, generated (not
-  hand-picked). Repeating-hex placeholders like `AAAAAAAA-…` are rejected.
-  The spec builder generates them randomly by default; pass `--seed <uuid>` to
-  `build_shortcut.py` for a byte-reproducible build (same seed → same file).
-- Parameter values are raw scalars (note Apple often stores number-typed params
-  as *strings*, e.g. `"42"`), a variable/action-output reference, a token string,
-  or a nested dict/list.
+`WFItemType` is 0 for a text, 1 dictionary, 2 list, 3 number (written as a text), 4 true or false, 5 file.
 
-## Variable wiring — the hard part
+## Variables
 
-Shortcuts has no explicit dataflow. A later action refers to an earlier
-action's output by that action's `UUID`.
+A field that takes a variable holds one reference:
 
-### 1. The source action
-
-```
-"UUID": "7F3A4E91-C2D8-4B56-BE5A-0242AC120002",
-"CustomOutputName": "Clipboard"
-```
-
-### 2. The consumer — token attachment (whole value)
-
-```
-"WFInput": {
-  "Value": { "Type": "ActionOutput", "OutputUUID": "7F3A…", "OutputName": "Clipboard" },
+```json
+{
+  "Value": { "Type": "ActionOutput", "OutputUUID": "7F3A4E91-C2D8-4B56-BE5A-0242AC120002", "OutputName": "Clipboard" },
   "WFSerializationType": "WFTextTokenAttachment"
 }
 ```
 
-Other `Type` values: `Variable` (`VariableName`), `ExtensionInput` (the
-shortcut's own input — never emit the legacy `is.workflow.actions.input`
-action), `Ask`, `Clipboard`, `CurrentDate`, `DeviceDetails`, `CurrentApp`.
+A text marks the place of each variable with the character U+FFFC, and says which variable belongs there:
 
-`ExtensionInput` works **anywhere** a value can be referenced, not just as a
-whole-value input. Inside a text field it appears as an attachment inside the
-token string, exactly like an action output:
-
-```
-"WFTextActionText": {
+```json
+{
   "Value": {
-    "string": "You said ￼",
-    "attachmentsByRange": { "{9, 1}": { "Value": { "Type": "ExtensionInput" }, "WFSerializationType": "WFTextTokenAttachment" } }
+    "string": "Clipboard: \ufffc",
+    "attachmentsByRange": {
+      "{11, 1}": { "Type": "ActionOutput", "OutputUUID": "7F3A4E91-C2D8-4B56-BE5A-0242AC120002", "OutputName": "Clipboard" }
+    }
   },
   "WFSerializationType": "WFTextTokenString"
 }
 ```
 
-The spec builder resolves the `{input}` placeholder to this automatically, in
-text fields and in input fields alike.
+In `{11, 1}`, 11 is the place of the character, counted from 0 in UTF-16: an emoji counts as 2. The reference stands
+there directly, without the `Value` and `WFSerializationType` around it.
 
-### 3. The consumer — variable inside a string
+| `Type` | What it is | Also needs |
+|---|---|---|
+| `ActionOutput` | The result of an earlier action | `OutputUUID`, the `UUID` of that action, and `OutputName` |
+| `Variable` | A variable from Set Variable or Add to Variable, or `Repeat Item`, `Repeat Index` | `VariableName` |
+| `ExtensionInput` | The Shortcut Input | |
+| `CurrentDate` | The current date and time | |
+| `Clipboard` | The clipboard | |
+| `Ask` | Asks each time | `Prompt`, if you want |
+| `DeviceDetails` | The device, always with a detail | |
 
-Text with an embedded variable is a **token string**. The variable's position
-is marked with U+FFFC (`￼`) and the exact UTF-16 offset is recorded in
-`attachmentsByRange`:
+## Details of a variable
 
-```
-"WFTextActionText": {
-  "Value": {
-    "string": "Clipboard: ￼",
-    "attachmentsByRange": { "{11, 1}": { "Type": "ActionOutput", "OutputUUID": "7F3A…", "OutputName": "Clipboard" } }
-  },
-  "WFSerializationType": "WFTextTokenString"
+`Aggrandizements` in a reference take something out of the variable, one after the other:
+
+```json
+{
+  "Type": "Variable",
+  "VariableName": "Place",
+  "Aggrandizements": [{ "Type": "WFPropertyVariableAggrandizement", "PropertyName": "City" }]
 }
 ```
 
-Rules that matter:
-
-- The range key format is `{position, length}` — position in **UTF-16 code
-  units** (an emoji before the placeholder counts as 2), length always `1`.
-- The count of `attachmentsByRange` entries must equal the count of U+FFFC
-  characters, and every offset must land exactly on one. Off by one imports
-  fine and then produces garbage.
-- Never strip or normalise the U+FFFC character. It is invisible in most
-  editors but load-bearing.
-- `WFURL`-family parameters (URL, Get Contents of URL, Open URL) use the
-  token-string form too, even when the URL is fully static.
-
-**Order matters.** A reference must point at an action that has *already run*.
-Pointing at a later action is a silent failure: the file imports cleanly and
-the field is simply empty at runtime. The linter flags this as `W_FORWARD_REF`.
-
-## Control flow
-
-Control flow is encoded by **separate actions** sharing a `GroupingIdentifier`
-UUID, with an **integer** `WFControlFlowMode`: `0` = open, `1` = middle branch
-(else / menu case), `2` = close. The closing action must use the **same action
-identifier** as the opening one.
-
-```
-If:          is.workflow.actions.conditional   mode 0 (+ WFCondition, WFInput, literal), 1 = Otherwise, 2 = End If
-Menu:        is.workflow.actions.choosefrommenu mode 0 (+ WFMenuItems: [titles]); each case mode 1 (+ WFMenuItemTitle); end mode 2
-Repeat N:    is.workflow.actions.repeat.count   mode 0 (+ WFRepeatCount), end mode 2
-Repeat each: is.workflow.actions.repeat.each    mode 0, end mode 2 (loop item flows as the block's input)
-```
-
-- A plain Otherwise is mode `1` with no condition fields. An **Otherwise If**
-  (OS 27+) is mode `1` *with* condition fields.
-- Every condition needs an explicit `WFInput`; there is no implicit-input mode.
-  In exports the value is often wrapped as `{Type:"Variable", Variable:{…token
-  attachment…}}` — the bundled builder emits that wrapper for If inputs.
-- **Multi-condition If** ("Any/All are true") uses a `WFConditions` key with
-  `WFSerializationType = WFContentPredicateTableTemplate`. Never mix it with
-  top-level `WFCondition` + `WFInput` on the same If.
-
-### `WFCondition` codes — read this twice
-
-`WFCondition` is an **integer operator code**, not a name. String names like
-`"Equals"` may import but degrade at runtime.
-
-| Code | Meaning | Required literal field |
-|---|---|---|
-| `0` | is less than | `WFNumberValue` |
-| `1` | is less than or equal to | `WFNumberValue` |
-| `2` | is greater than | `WFNumberValue` |
-| `3` | is greater than or equal to | `WFNumberValue` |
-| `4` | is (string equals) | `WFConditionalActionString` |
-| `5` | is not (string) | `WFConditionalActionString` |
-| `8` | begins with | `WFConditionalActionString` |
-| `9` | ends with | `WFConditionalActionString` |
-| `99` | contains | `WFConditionalActionString` |
-| `999` | does not contain | `WFConditionalActionString` |
-| `100` | has any value | none |
-| `101` | does not have any value | none |
-| `1002` | is today (dates) | — |
-| `1003` | is between | `WFNumberValue` (lower) + `WFAnotherNumber` (upper) |
-
-Code `0` is **is less than**, not "equals" — the most common misreading, and
-the reason an If that "should obviously match" never fires.
-
-### Repeat / Choose from Menu notes
-
-- `repeat.each` takes `WFInput` pointing at the list. Inside the loop use
-  **Repeat Item**, not Repeat Results; list indexes are **1-based**.
-- `choosefrommenu` items are a plain string array in `WFMenuItems`; each case
-  block carries its title in `WFMenuItemTitle`.
-
-## Action input keys — the silent-failure trap
-
-Different actions use different parameter keys for their input. Using the
-wrong key **imports cleanly but shows an empty field in the editor**, and
-produces no result at runtime. This is the most common silent failure, and the
-linter's `E_INPUT_KEY` exists for it.
-
-| Action | Identifier | Main input/value key |
-|---|---|---|
-| Text | `is.workflow.actions.gettext` | `WFTextActionText` — **never** `is.workflow.actions.text` |
-| Comment | `is.workflow.actions.comment` | `WFCommentActionText` |
-| Show Content (iOS 26 name; was Show Result) | `is.workflow.actions.showresult` | `Text` |
-| Quick Look | `is.workflow.actions.quicklook` | none — shows its input; the debugging workhorse |
-| Show Alert | `is.workflow.actions.alert` | `WFAlertActionTitle`, `WFAlertActionMessage` |
-| Show Notification | `is.workflow.actions.notification` | `WFNotificationActionBody`, `WFNotificationActionTitle`, `WFNotificationActionSound` |
-| Ask for Input | `is.workflow.actions.ask` | `WFAskActionPrompt`, `WFInputType` |
-| Replace Text | `is.workflow.actions.text.replace` | `WFInput` |
-| Change Case / Split / Combine Text | `…text.changecase` / `.text.split` / `.text.combine` | `text` |
-| Set Variable | `is.workflow.actions.setvariable` | `WFVariableName`, `WFInput` |
-| Get Variable | `is.workflow.actions.getvariable` | `WFVariableName` |
-| Get Dictionary Value | `is.workflow.actions.getvalueforkey` | `WFDictionaryKey` (dot paths, **1-based** indexes: `artists.1.name`), `WFInput` |
-| Detect Dictionary (JSON → dictionary) | `is.workflow.actions.detectdictionary` | `WFInput` |
-| URL | `is.workflow.actions.url` | `WFURLActionURL` |
-| Open URL | `is.workflow.actions.openurl` | `WFURL` or `WFInput` (both appear in real exports) |
-| Get Contents of URL | `is.workflow.actions.downloadurl` | `WFURL`, `WFHTTPMethod`, `WFHTTPHeaders`, `WFHTTPBody`, `ShowHeaders` |
-| Get Clipboard | `is.workflow.actions.getclipboard` | none |
-| Copy to Clipboard | `is.workflow.actions.setclipboard` | `WFInput` |
-| Save File | `is.workflow.actions.documentpicker.save` | `WFInput` |
-| Run Shortcut | `is.workflow.actions.runworkflow` | `WFWorkflowName`, `WFInput` |
-| Wait | `is.workflow.actions.delay` | `WFDelayTime` (string-typed seconds, e.g. `"1"`) |
-| Math | `is.workflow.actions.math` | `WFMathOperand` |
-| Base64 Encode | `is.workflow.actions.base64encode` | `WFInput` |
-| Run Shell Script (macOS) | `is.workflow.actions.runshellscript` | `WFScript` |
-
-`WFInput` is the generic variable-picker key — many actions accept it, so
-seeing `WFInput` on an action is not by itself a mistake. The dangerous case
-is a *specific* key belonging to a different action, e.g. `text` on Replace
-Text. When you need keys not listed here, use the **skeleton trick**: build the
-action once in Shortcuts.app, dump it with `scripts/inspect_shortcut.py`, and
-copy the exact identifier + parameter dict into your spec as `{"do": "raw", …}`.
-Never guess parameter keys.
-
-## Math operators
-
-`is.workflow.actions.math` — `WFMathOperation`:
-
-| Operation | Value | Note |
-|---|---|---|
-| Addition | *omit the key entirely* | No key means addition. |
-| Subtraction | `-` (U+002D) | ASCII hyphen. |
-| Multiplication | `×` (U+00D7) | **Never** `*`. |
-| Division | `÷` (U+00F7) | **Never** `/` — Shortcuts silently renders ASCII `/` as `+`. |
-
-`WFMathOperand` must be a **plain literal string** like `"10"`, not a wrapped
-dict. Scientific operations use `WFMathOperation` = `…` (U+2026) with the real
-operator in `WFScientificMathOperation`.
-
-## Platform gating
-
-| Identifier | Availability |
+| What it does | Entry |
 |---|---|
-| `is.workflow.actions.runshellscript` | **macOS only** |
-| `is.workflow.actions.runapplescript` | **macOS only** |
-| `is.workflow.actions.runjavascriptforautomation` | **macOS only** |
-| `is.workflow.actions.runsshscript` | iOS (needs an SSH host) |
-| `is.workflow.actions.runjavascriptonwebpage` | iOS (Safari only) |
-| `is.workflow.actions.askllm` (Use Model) | iOS/macOS 26+ **and** Apple Intelligence hardware (iPhone 15 Pro+, M-series) |
-| `is.workflow.actions.getstoredcontent` / `setstoredcontent` / `deletestoredcontent` / `additemtolist` | OS 27+ |
-| HealthKit actions (`filter.health.*`) | iOS/iPadOS only |
+| Takes a detail | `{"Type": "WFPropertyVariableAggrandizement", "PropertyName": "City"}` |
+| Treats it as another kind | `{"Type": "WFCoercionVariableAggrandizement", "CoercionItemClass": "WFNumberContentItem"}` |
+| Takes the value of a key | `{"Type": "WFDictionaryValueVariableAggrandizement", "DictionaryKey": "user.name"}`, after treating it as a `WFDictionaryContentItem` |
+| Formats a date | `{"Type": "WFDateFormatVariableAggrandizement", "WFDateFormatStyle": "Custom", "WFDateFormat": "yyyy-MM-dd", "WFISO8601IncludeTime": false}` |
 
-Scripting actions need Settings → Shortcuts → Advanced → **Allow Running
-Scripts** on the device.
+In a spec, an action does the same and is easier to read. The phone number of a contact:
 
-## OS 26 / 27 changes that bite
+```json
+{ "do": "raw", "identifier": "is.workflow.actions.properties.contacts", "as": "phone",
+  "parameters": { "WFInput": "{person}", "WFContentItemPropertyName": "Phone Numbers" } }
+```
 
-**iOS 26 / macOS 26**
-- "Show Result" was **renamed to "Show Content"**. The identifier stayed
-  `is.workflow.actions.showresult`, so old files keep working — but searching
-  the action list for "Show Result" may come up empty.
-- 25+ new actions, mostly Apple Intelligence: Use Model (`askllm`), Summarize
-  Text, Rewrite Text, Proofread Text, Create Image, and friends.
-- Mac gained personal automations.
+The others are "Get Details of …" for each kind of thing, Get Numbers from Input, `getdict`, and Format Date.
 
-**iOS 27**
-- **Automations are built directly into shortcuts** and sync between devices.
-  The separate Automation tab is gone.
-- New storage actions keep state across runs (iCloud-synced, shared between
-  shortcuts).
-- "If" gained "Otherwise If"; new triggers (notification received, screenshot
-  saved, workout started…).
-- "Describe a Shortcut" — natural-language shortcut creation (Apple
-  Intelligence). Useful for a first draft; the output still needs linting.
+## Blocks
 
-## Other verified details
+If, Choose from Menu and both Repeats are several actions with the same identifier and the same
+`GroupingIdentifier`. `WFControlFlowMode` says which part it is:
 
-- **Dictionary dot notation** uses 1-based indexes: `results.tracks.items`,
-  `artists.1.name`. Guard optional parents before dereferencing — a missing
-  key returns empty, not an error.
-- Run `detectdictionary` on an API response before `getvalueforkey`.
-- **Sunrise/sunset** from Daily forecasts are lists — insert **Get Item from
-  List** (First/Last Item) before Format Date.
-- **Never inject raw Dictionary/List outputs into JSON text templates** — they
-  stringify as newline-separated blocks, not valid JSON.
-- **JSON request bodies**: for `WFHTTPBodyType = JSON`, use `WFJSONValues`
-  for flat key/value payloads so the body survives in the UI.
-- **OS 27 boolean toggles** must be real plist booleans, not strings:
-  `ignoreWhitespace`, `interpretAsMarkdown`, `WFAllowWebSearch`, and friends.
-- **Comments**: `is.workflow.actions.comment` with `WFCommentActionText`.
-  Comment text should be plain human language — never plist jargon or UUIDs.
-- Content-item classes: legacy names (`WFStringContentItem`, `WFURLContentItem`,
-  `WFImageContentItem`, `WFGenericFileContentItem`, `WFContactContentItem`) and
-  UTIs (`public.plain-text`, `public.url`, `public.image`) both appear in real
-  files; be consistent within one shortcut.
+| Block | 0 opens | 1 in the middle | 2 closes |
+|---|---|---|---|
+| `is.workflow.actions.conditional` | If, with `WFInput` and `WFCondition` | Otherwise | End If |
+| `is.workflow.actions.choosefrommenu` | `WFMenuPrompt`, `WFMenuItems` | One for each item, with its `WFMenuItemTitle` | End Menu |
+| `is.workflow.actions.repeat.count` | `WFRepeatCount` | | End Repeat |
+| `is.workflow.actions.repeat.each` | `WFInput`, the list | | End Repeat |
 
-## Getting the unsigned plist out of a signed (AEA1) file
+- The result of a block belongs to its closing action: `If Result`, `Menu Result`, `Repeat Results`.
+- In a loop, `Repeat Item` and `Repeat Index` are variables. In a loop inside a loop they are `Repeat Item 2` and
+  `Repeat Index 2`.
+- A menu title with a variable is written twice: `WFMenuItemAttributedTitle` has the variable,
+  `WFMenuItemTitle` the plain words. The entry in `WFMenuItems` is `{"WFItemType": 0, "WFValue": <text>}`.
+- "Both have to be true": put one If inside the other. "One is enough": two Ifs that set the same variable. The app
+  can also hold several conditions in one If (`WFConditions`), which the scripts read and keep.
 
-The AEA1 payload is encrypted; you cannot parse it directly. Options:
+## Conditions
 
-- **Mac**: import into Shortcuts.app, or read the shortcut from
-  `~/Library/Shortcuts/Shortcuts.sqlite` — the `ZDATA` column is a binary plist
-  holding the action list (a *list* of action dicts, not the top-level dict).
-- **iCloud link**: for `https://www.icloud.com/shortcuts/<id>`, the web API
-  field `fields.shortcut.value.downloadURL` serves the **unsigned** plist.
-- **iOS ≤ 14 device**: the "Get My Shortcuts" action exports unsigned files.
-- Or just rebuild from a spec with `scripts/build_shortcut.py`.
+`WFInput` of an If has one more wrapper than other fields: `{"Type": "Variable", "Variable": <reference>}`.
+
+| `WFCondition` | Meaning | Compares with |
+|---|---|---|
+| 4, 5 | is, is not | `WFConditionalActionString`; for numbers `WFNumberValue` |
+| 99, 999 | contains, does not contain | `WFConditionalActionString` |
+| 8, 9 | begins with, ends with | `WFConditionalActionString` |
+| 100, 101 | has any value, does not have any value | |
+| 0, 1, 2, 3 | less than, less than or equal, greater than, greater than or equal | `WFNumberValue`; for dates `WFDate` |
+| 1003 | is between | `WFNumberValue` and `WFAnotherNumber`; for dates `WFDate` and `WFAnotherDate` |
+| 1002 | is today | |
+| 1000, 1001 | is in the next, is in the last | `WFDuration`, an amount |
+
+## Find actions
+
+Find Reminders, Find Photos and the others take a list of conditions. All of them have to be true, or with
+`{"any": [...]}` around the list, one is enough:
+
+```json
+{ "do": "raw", "identifier": "is.workflow.actions.filter.reminders", "as": "todo",
+  "parameters": {
+    "WFContentItemFilter": [["Is Completed", "is", false], ["List", "is", "Groceries"], ["Due Date", "is today"]],
+    "WFContentItemSortProperty": "Due Date", "WFContentItemSortOrder": "Oldest First",
+    "WFContentItemLimitEnabled": true, "WFContentItemLimitNumber": 5
+  } }
+```
+
+A condition is a property, one of the comparisons of an If, and a value:
+
+- a text, a number, `true` or `false`, or a variable;
+- a period: `["Creation Date", "is in the last", [2, "weeks"]]`, with seconds, minutes, hours, days, weeks, months or years;
+- a date, always as a variable: `["Due Date", "is before", "{now}"]`, `["Due Date", "is between", ["{start}", "{end}"]]`.
+
+| Find | Properties, in English as the app shows them |
+|---|---|
+| `filter.reminders` | Title, Notes, List, Priority, Due Date, Creation Date, Completion Date, Is Completed, Is Flagged |
+| `filter.calendarevents` | Start Date first, with a period or `is today`. Then Title, Notes, Calendar, End Date |
+| `filter.photos` | Media Type (`Image`, `Video`, `Live Photo`), Is a Screenshot, Is a Screen Recording, Is Favorite, Creation Date, Date Taken, Width, Height |
+| `filter.files` | Name, File Extension, Creation Date, Last Modified Date |
+| `filter.notes` | Name and Body, both with `contains`, Creation Date, Last Modified Date |
+| `filter.contacts` | First Name, Last Name, Name, Company |
+| `filter.music` | Title, Artist, Album, Genre, Media Kind (`Music`), Play Count, Skip Count, Date Added, Last Played Date |
+| `filter.health.quantity` | Type first (`Steps`, `Heart Rate`, …), then Start Date with a period or `is today`. Then Source |
+
+`WFContentItemInputParameter` with a variable searches only that list, instead of everything.
+
+For a property that is not in this table, let the person build the search once in the app and send its iCloud link.
+`inspect_shortcut.py <link> --json` prints it, and the whole value fits into the spec.
+
+## Other apps' actions
+
+**A link is the easy way.** Many apps open the right screen from a web address, which works with `openurl`:
+
+- WhatsApp: `https://wa.me/<number>?text=<message>`, the number with country code and only digits
+- Maps: `https://maps.apple.com/directions?destination=<address>&mode=driving`, from iOS 18.4
+- Phone, mail: `tel:<number>`, `mailto:<address>?subject=<subject>`
+
+Put texts through URL Encode first, as `examples/whatsapp-message.json` does.
+
+**WhatsApp without opening it**: `sendmessage` with `"app": "WhatsApp"` sends to fixed numbers by itself.
+
+**Everything else** has its own identifier, such as `com.openai.chat.AskIntent`, and fields that only the app knows.
+Let the person add the action to a new shortcut and send its iCloud link. Then `inspect_shortcut.py <link> --json`
+shows it: copy the identifier and all of its parameters, `AppIntentDescriptor` or `IntentAppDefinition` included,
+into a `raw` action.
+
+## Easy to get wrong
+
+- **Math**: the signs are `+`, `-`, `×` and `÷`. With `/` or `*` the app adds instead.
+- **Get Dictionary Value**: lists count from 1 (`items.1.title`). An answer from an API may lack a key, so check the
+  value with an If before you use it.
+- **JSON for an API**: use the `json` of `download`. In JSON written as a text, a variable with a quote or a line
+  break in it breaks the request.
+- **Inside a text**, a dictionary turns into JSON and a list into one line for each item.
+- **Field names differ between similar actions**: Replace Text takes `WFInput`, but Change Case, Split Text and Combine
+  Text take `text`. Look each one up.
+- **Names change, identifiers stay**: Show Result is called Show Content since iOS 26, and is still
+  `is.workflow.actions.showresult`.
+- **Not everywhere**: shell scripts, AppleScript, windows and the Finder are only on the Mac. Use Model, the writing
+  tools and Create Image need a [device with Apple Intelligence](https://support.apple.com/en-us/121115).
+  `find_action.py` and the checker name such limits.
 
 ## Sources
 
-- Apple User Guide — Shortcuts for iPhone/iPad/Mac (URL schemes, sharing, CLI).
-- `shortcuts(1)` man page and Apple Support "Run shortcuts from the command
-  line" — CLI and signing semantics.
-- Apple Support "What's new in Shortcuts for iOS 26 / 27" — action and
-  automation changes.
-- sebj/iOS-Shortcuts-Reference — canonical key reference.
-- Community reverse-engineering: `shortcuts-js`, `shortcutkit`,
-  `clean-shortcuts`, `shortcut-source-saver`, `shortcuts-playground-plugin` —
-  plist structure, operator codes, and modern action catalogs.
+- Measured on 861 shortcuts that people exported or shared, and on files signed by Apple's tool and by Shortcuty,
+  December 2026.
+- The actions and their fields: Apple's Shortcuts databases of iOS 27 and macOS 27, published by Federico Viticci
+  (MacStories); see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+- [WhatsApp's links](https://faq.whatsapp.com/5913398998672934) and
+  [Apple's map links](https://developer.apple.com/documentation/mapkit/unified-map-urls).

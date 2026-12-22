@@ -1,147 +1,123 @@
-# Linter rule reference
+# What the checker reports
 
-```
-py scripts/validate_shortcut.py <file.shortcut> [--target ios|macos|both] [--min-os N] [--json] [--fail-on-warning]
-```
+`validate_shortcut.py` prints one line for each finding, with a code, the number and name of the action, and what to
+do. This page explains the codes. The numbers of the actions count from 0, as in `inspect_shortcut.py`.
 
-Exit code `1` if any error is present (warnings too, with
-`--fail-on-warning`). `--json` emits machine-readable findings with stable
-codes. Errors block shipping; warnings need a human decision. The rule suite is
-proven by `scripts/test_lint.py` (`py scripts/test_lint.py`).
+- **Error**: part of the shortcut will not work on the device. `sign_shortcut.py` stops at errors.
+- **Warning**: probably a mistake. Look at it, and keep it only when you know why it is right.
+- **Note**: good to know.
 
-## Errors — fix before shipping
+Fix what you find in the spec and build again. Without a spec, [edit the file](file-format.md#editing-a-file).
 
-| Code | Meaning | Typical fix |
+- [Options](#options)
+- [Fields and values](#fields-and-values)
+- [Ifs, menus and loops](#ifs-menus-and-loops)
+- [Variables and results](#variables-and-results)
+- [Devices and versions](#devices-and-versions)
+- [The whole shortcut](#the-whole-shortcut)
+- [What it cannot see](#what-it-cannot-see)
+- [What the repair script does](#what-the-repair-script-does)
+
+## Options
+
+- `--target ios` is the default and stands for iPhone and iPad. `--target macos` is for a shortcut that only runs on a
+  Mac, `--target both` checks one after the other.
+- `--min-os 18`: the shortcut also has to run on iOS 18. Without it, newer actions are only a warning.
+- `--json`: `errors`, `warnings`, `info` and a `summary`. Each finding has `code`, `message`, `actionIndex` and
+  `actionId`. With `--target both` there is one such report under `ios` and one under `macos`.
+- `--fail-on-warning`: exit code 1 for warnings too.
+
+**An error only with `ios`, not with `macos`**, is a Mac action in a shortcut for the iPhone. Everything else is wrong
+on both.
+
+## Fields and values
+
+| Code | What is wrong | What to do |
 |---|---|---|
-| `E_ROOT` | Root is not a dictionary | Not a Shortcuts workflow plist |
-| `E_NO_ACTIONS` | No `WFWorkflowActions` array | Rebuild the file |
-| `E_BAD_ACTION` | An action entry is not a dict | Rebuild that action |
-| `E_BAD_PARAMS` | `WFWorkflowActionParameters` is not a dict | Rebuild that action |
-| `E_NO_IDENTIFIER` | Action missing `WFWorkflowActionIdentifier` | Add it |
-| `E_BAD_UUID` | UUID not uppercase 8-4-4-4-12 hex | Generate a real uppercase UUID |
-| `E_PLACEHOLDER_UUID` | UUID is repeating hex (`AAAAAAAA-…`) | Generate a real UUID |
-| `E_DUPLICATE_UUID` | Two actions share a UUID | Regenerate one |
-| `E_MACOS_ONLY` | macOS-only action on an iOS target | Replace with a built-in action, or make it a Mac-only shortcut |
-| `E_OS27_ACTION` | OS 27 action on an older target | Raise the minimum OS, or use an older equivalent |
-| `E_MODE_TYPE` | `WFControlFlowMode` is a string | Use an integer (`0`/`1`/`2`) |
-| `E_GROUPING_ID` | Control-flow action missing/empty `GroupingIdentifier` | Set a UUID string shared by the block |
-| `E_UNCLOSED_GROUP` | Control-flow block never closes | Add the matching end action (mode 2, same `GroupingIdentifier`) |
-| `E_ORPHAN_END` | End action with no opener | Remove it or restore the opener |
-| `E_ORPHAN_BRANCH` | Otherwise / menu case with no open block | Remove the branch or restore its opener |
-| `E_GROUP_NESTING` | Control-flow blocks cross instead of nesting | Close the inner block before the outer one |
-| `E_GROUP_ID_MISMATCH` | End-block identifier differs from the opener's | Reuse the opener's identifier for mode 2 |
-| `E_COND_NO_INPUT` | If action has no `WFInput` | Wire the variable being tested |
-| `E_COND_LITERAL` | Condition code needs a literal field that is missing | Add `WFConditionalActionString` (string codes) or `WFNumberValue` (numeric codes) |
-| `E_INPUT_KEY` | Action has another action's specific input key | Use the key from the table in `file-format.md` |
-| `E_MATH_OP` | `WFMathOperation` is ASCII `*` or `/` | Use `×` (U+00D7) or `÷` (U+00F7) |
-| `E_EMPTY_LOCATION` | Location parameter blank | Wire a real location output |
-| `E_TOKEN_RANGE` | Attachment offsets do not line up with the U+FFFC placeholders | Recompute offsets (UTF-16 code units, length 1) |
-| `E_TOKEN_REF` | An attachment names a different output than the action produces | Point the attachment at the right action |
-| `E_ICON_KEYS` | `WFWorkflowIcon` has keys that are not real plist keys | Use `WFWorkflowIconGlyphNumber` / `WFWorkflowIconStartColor` |
-| `E_DANGLING_REF` | Reference to an `OutputUUID` no action declares | Fix the UUID or add the missing action |
+| `E_UNKNOWN_ACTION` | Shortcuts has no action with this identifier | Look it up with `find_action.py` |
+| `E_INPUT_KEY` | A field the action needs is missing, and another one is unknown: usually the wrong name | Take the name from `find_action.py` |
+| `E_MISSING_FIELD` | A field the action needs is missing | Fill it |
+| `E_FIELD_SHAPE` | The value has a shape the app drops, so the field is empty on the device | The message says what the field takes |
+| `E_EMPTY_LOCATION` | A place is blank | Give it a variable that holds a location |
+| `E_MATH_OP` | `/` or `*` as a sign, which the app reads as `+` | Write `÷` or `×` |
+| `E_TOKEN_RANGE` | The variables of a text are listed at the wrong places | Count the [offsets](file-format.md#variables) again, in UTF-16 |
+| `E_TOKEN_NESTED` | A variable in a text is wrapped twice | List the bare `{"Type": …}` |
+| `W_FIELD_SHAPE` | A shape that no shortcut from the app has in this field | Use the shape the message names |
+| `W_UNKNOWN_FIELD` | The app ignores this field | Correct the name, or remove it |
+| `W_UNKNOWN_CHOICE` | The app does not offer this choice | Use one of the words in the message |
+| `W_EMPTY_FIELD` | A field the action needs holds an empty text | Fill it |
+| `W_NO_INPUT` | Set Variable or Add to Variable without an input | Right only for emptying a variable |
+| `W_LITERAL_PLACEHOLDER` | The text shows `{name}` itself, not a value | Name the result of an earlier action with `as`, or write `{{name}}` when the braces belong there |
 
-Machine-repairable by `scripts/fix_shortcut.py`: `E_MATH_OP`, the unambiguous
-subset of `E_TOKEN_RANGE` (see below), `W_ICON_COLOR`. Everything else needs a
-design decision.
+## Ifs, menus and loops
 
-### What the fixer will and will not touch in a token string
+| Code | What is wrong | What to do |
+|---|---|---|
+| `E_COND_NO_INPUT` | An If without anything to test | Give it an `input` |
+| `E_COND_INPUT` | The input of an If lacks its wrapper, so the If has no input | Write it as in [Conditions](file-format.md#conditions) |
+| `E_COND_CODE` | The condition is not a number | The message has the number |
+| `E_COND_LITERAL` | The value to compare with is missing | Add it in the field the message names |
+| `W_COND_NO_VALUE` | "is" or "is not" without a value | For "is empty", use "does not have any value" |
+| `W_UNKNOWN_CONDITION` | A comparison this checker does not know | Test it on the device |
+| `E_MODE_TYPE` | `WFControlFlowMode` is not the number 0, 1 or 2 | Correct it |
+| `E_GROUPING_ID` | A part of a block without `GroupingIdentifier` | Give all parts of the block the same one |
+| `E_ORPHAN_BRANCH`, `E_ORPHAN_END` | The middle or the end of a block that never opened | Add its start, or remove it |
+| `E_UNCLOSED_GROUP` | A block without an end | Add its end |
+| `E_GROUP_NESTING` | An outer block ends before the inner one | Close the inner one first |
+| `E_GROUP_ID_MISMATCH` | Two different kinds of block share a `GroupingIdentifier` | Give each block its own |
+| `E_MENU_ITEM_NO_CASE` | A menu item without a case of exactly that title | Make the titles equal |
+| `W_MENU_CASE_UNUSED` | A case that the menu never shows | Add the item, or remove the case |
+| `W_LOOP_VARIABLE` | `Repeat Item` or `Repeat Index` outside of a loop, or of the wrong depth | Use it inside; the second depth is `Repeat Item 2` |
 
-A `.shortcut` plist may list its `attachmentsByRange` keys in **any order**, so
-the position of a key says nothing about which variable belongs at which
-placeholder. The fixer therefore never re-binds attachments positionally — that
-silently swaps variables: the file still imports, still lints clean, and every
-value lands in the wrong field.
+## Variables and results
 
-The only token repair it performs is provable:
+| Code | What is wrong | What to do |
+|---|---|---|
+| `E_DANGLING_REF` | An action uses a result that no action in the shortcut makes | Point it to the `UUID` of an action that is there |
+| `E_BAD_UUID` | A `UUID` that is not one | Generate one |
+| `W_DUPLICATE_UUID` | Two actions have the same `UUID` | Generate a new one for the second |
+| `W_PLACEHOLDER_UUID` | A `UUID` that looks made up | Generate one |
+| `W_FORWARD_REF` | A result is used before its action runs | Change the order |
+| `W_OUTPUT_NAME` | A result is called by another name than its action gives it | Check that it is the result you mean |
+| `W_UNSET_VARIABLE` | No action fills this variable | Correct the name, or add Set Variable |
+| `I_UNUSED_OUTPUT` | Nobody uses a result that has a name | Fine, or a hint that you forgot it |
 
-- An attachment already sitting on a placeholder **stays there**.
-- An attachment whose offset is *not* a placeholder may move, but only when
-  exactly one placeholder is left unclaimed — then the mapping is forced.
-- With two or more unanchored attachments the mapping is ambiguous, so the
-  fixer leaves the file alone and the linter keeps reporting `E_TOKEN_RANGE`.
+## Devices and versions
 
+| Code | What it means | What to do |
+|---|---|---|
+| `E_MACOS_ONLY` | The action only exists on the Mac | Take another way, or check with `--target macos` when it is for a Mac |
+| `W_MACOS_ONLY` | The same, but the shortcut looks at the device first | Make sure the iPhone never gets there |
+| `E_OS27_ACTION` | The action needs version 27, and `--min-os` is lower | Take another way |
+| `W_OS27_ACTION` | The action needs version 27 | Tell the person, or give `--min-os` |
+| `W_AI_DEVICE` | The action needs Apple Intelligence | Ask which device they have |
+| `I_APP_ACTION` | The action belongs to an app or a part of the system | The app has to be installed. Its fields are not checked |
 
-## Warnings — judge each one
+## The whole shortcut
 
-| Code | Meaning |
-|---|---|
-| `W_EMPTY` | The shortcut has zero actions |
-| `W_NO_NAME` | No `WFWorkflowName` — the file name becomes the shortcut name |
-| `W_NO_CLIENT_VERSION` | No `WFWorkflowClientVersion`/`Release` |
-| `W_NO_ICON` / `W_ICON_GLYPH` / `W_ICON_COLOR` | Icon missing or incomplete — generic icon |
-| `W_TYPES_SHAPE` / `W_SURFACES_SHAPE` | `WFWorkflowTypes`/`WFQuickActionSurfaces` is not an array |
-| `W_NO_PARAMS` | Action has no parameters dictionary |
-| `W_FOREIGN_IDENTIFIER` | Not an `is.workflow.actions.*` id — third-party App Intent, cannot be validated |
-| `W_LEGACY_INPUT` | Legacy `is.workflow.actions.input` — prefer an `ExtensionInput` attachment |
-| `W_AI_DEVICE` | Apple Intelligence action — needs iPhone 15 Pro or later |
-| `W_CONDITION_STRING` | `WFCondition` is a name string — use the integer code |
-| `W_UNKNOWN_CONDITION` | Undocumented condition code |
-| `W_COND_EXTRA_LITERAL` | Existence condition with a literal set (harmless but wrong) |
-| `W_MIXED_CONDITIONS` | Both `WFConditions` and `WFCondition` present — pick one pattern (reported as a warning; some exports mix harmlessly) |
-| `W_MATH_OPERAND` | `WFMathOperand` wrapped in a dict instead of a plain literal |
-| `W_NO_INPUT` | Action has no input wired and no `CustomOutputName` |
-| `W_EMPTY_FIELD` | A required text parameter is an empty string |
-| `W_TOKEN_NO_ATTACH` | Token string contains U+FFFC but `attachmentsByRange` is empty |
-| `W_LITERAL_PLACEHOLDER` | A `{name}` placeholder is literal text in a field that interpolates — the device will show the braces |
-| `W_FORWARD_REF` | References an action that runs **later** — the value will be empty |
-| `W_NO_VISIBLE_OUTPUT` | The shortcut ends on a data action, so running it shows the user nothing |
-| `W_GROUP_MULTI` | More than one opener in a control-flow group |
+| Code | What is wrong | What to do |
+|---|---|---|
+| `E_ROOT`, `E_NO_ACTIONS` | The file is not a shortcut | Get the right file |
+| `E_BAD_ACTION`, `E_NO_IDENTIFIER`, `E_BAD_PARAMS` | An action is damaged | Write it again |
+| `W_EMPTY` | No actions | Add some |
+| `W_NO_VISIBLE_OUTPUT` | It ends without showing anything | End with `show`, `notification` or `speak`, unless another shortcut uses the result |
+| `W_IMPORT_QUESTION` | A question at installation fills a field that its action does not have | Correct `ActionIndex`; it moves when you add an action above |
+| `I_NOT_IN_SHARE_SHEET` | It uses the Shortcut Input, but is not in the Share Sheet | Add `"ActionExtension"` to `types`, unless something else gives it the input |
+| `W_UNKNOWN_TYPE`, `W_ROOT_LIST` | `WFWorkflowTypes` or `WFWorkflowInputContentItemClasses` holds something the app does not know | Use the words from [Settings](file-format.md#settings) |
+| `W_NO_CLIENT_VERSION` | The version of the app that wrote the file is missing | Build it with the script, or copy the value from another shortcut |
+| `W_NO_ICON`, `W_ICON_GLYPH`, `W_ICON_COLOR`, `W_ICON_KEYS` | The icon is missing or incomplete | Set `icon` in the spec |
 
-## Info — no action needed
+## What it cannot see
 
-| Code | Meaning |
-|---|---|
-| `I_NO_INPUT_CLASSES` | No `WFWorkflowInputContentItemClasses` — accepts no useful input |
-| `I_SIGNED_IMPORT` | Minimum client version implies iOS 15+ signed-file import |
-| `I_UNUSED_OUTPUT` | An action's output is referenced by nothing (often fine — e.g. comments) |
+A shortcut without errors has the right form. Whether it does what the person wants shows only on the device:
 
-## The target-diff diagnostic
+- answers of websites and APIs, and whether a key is in them
+- whether an app is installed, signed in and allowed to be used
+- fields of other apps' actions
+- fields of shortcuts from before iOS 13, which have older names
 
-When a shortcut "works on my Mac but not on my iPhone", lint it twice and
-compare:
+## What the repair script does
 
-```bash
-py scripts/validate_shortcut.py <file.shortcut> --target macos --min-os 26
-py scripts/validate_shortcut.py <file.shortcut> --target ios   --min-os 26
-```
-
-Errors that appear **only in the iOS run** are platform bugs by definition —
-a macOS-only action, an OS-gated action, or a permission that only exists on
-one platform. The diff *is* the diagnosis, and it is faster than reading every
-action by hand.
-
-Same trick for version gating: `--min-os 26` vs `--min-os 27` isolates
-actions that need the newer OS.
-
-## False positives to be aware of
-
-- **`W_NO_INPUT` on an Otherwise branch** — a plain Otherwise (mode 1) carries
-  no condition by design. The linter skips control-flow markers; if you see
-  this on a mode-1 action, it is a bug in the linter.
-- **`W_FORWARD_REF`** fires on any reference to a later action. It is a
-  genuine runtime problem, but it is reported as a warning because an
-  occasionally-valid pattern exists (referencing an action inside a branch
-  that ran in a previous iteration). Confirm before treating it as fatal.
-- **`E_INPUT_KEY`** only fires for keys specific to a different action.
-  `WFInput` is generic and is never flagged.
-- **`W_CONDITION_STRING`** — older exports genuinely use names like
-  `"Equals"`. They may work. Converting to the integer code is still better.
-- **`W_NO_VISIBLE_OUTPUT`** fires when the last action is not a user-visible
-  output. That is correct for a shortcut whose output is consumed by another
-  shortcut — but if the user runs it directly, add a Show Content / Show Alert
-  at the end.
-- **`W_NO_VISIBLE_OUTPUT`** does not fire when the last action is a
-  control-flow end (mode 2), since the real output sits inside the block.
-- **`W_LITERAL_PLACEHOLDER`** only fires on fields that genuinely interpolate
-  (`WFTextActionText`, `WFAlertActionMessage`, `WFNotificationActionBody`,
-  `Text`, `WFSendMessageContent`, `WFRequestBody`, `WFURL`,
-  `WFURLActionURL`). Literal fields such as the Ask prompt, a comment, a
-  regex, or a dictionary key are never flagged — braces there are text.
-- **`E_TOKEN_REF`** compares an attachment's `OutputName` with the
-  `CustomOutputName` of the action its `OutputUUID` points at. It stays quiet
-  when either side is unnamed, so a reference to an unnamed action is never
-  reported.
-- **`E_ICON_KEYS`** fires on any `WFWorkflowIcon` key other than
-  `WFWorkflowIconGlyphNumber` and `WFWorkflowIconStartColor`. The spec
-  builder accepts the friendly `glyph` / `color` keys and converts them, so
-  this only fires on hand-edited or third-party files.
+`fix_shortcut.py "Broken.shortcut" -o "Repaired.unsigned.shortcut"` makes the repairs that have only one answer: math
+signs, a number written as text, a variable wrapped twice, the one variable of a text that sits in the wrong place, and
+a missing icon colour. It writes the file only when no error is left. Otherwise it lists what needs a decision.

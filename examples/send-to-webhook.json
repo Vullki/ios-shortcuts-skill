@@ -1,0 +1,16 @@
+{
+  "name": "Send to Webhook",
+  "icon": { "glyph": "paperAirplane", "color": "teal" },
+  "actions": [
+    { "do": "text", "text": "https://example.com/webhook", "importQuestion": "Which address should receive your notes?", "as": "Address" },
+    { "do": "text", "text": "", "importQuestion": "What is the API key for it?", "as": "Key" },
+    { "do": "ask", "prompt": "What do you want to send?", "multiline": true, "as": "Note" },
+    { "do": "download", "url": "{Address}", "headers": { "Authorization": "Bearer {Key}" }, "json": { "text": "{Note}", "source": "iPhone" }, "as": "Answer" },
+    { "do": "getdict", "input": "{Answer}", "key": "error", "as": "Problem" },
+    { "do": "if", "input": "{Problem}", "condition": "has any value" },
+    { "do": "alert", "title": "It was not accepted", "message": "{Problem}" },
+    { "do": "else" },
+    { "do": "show", "text": "Sent ✅\n\n{Answer}" },
+    { "do": "endif" }
+  ]
+}
