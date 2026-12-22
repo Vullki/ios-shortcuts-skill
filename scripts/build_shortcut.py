@@ -188,13 +188,15 @@ def main():
     except (OSError, ValueError) as exc:
         print("Nothing written. %s: %s" % (args.spec, exc))
         return 1
-    plist, failed = b.to_plist(), False
+    plist, errors, warnings = b.to_plist(), [], []
     for target in ["ios", "macos"] if args.target == "both" else [args.target]:
         found = validate(plist, target, args.min_os)
-        failed = failed or bool(found.by("error"))
-        for item in found.by("error") + found.by("warning"):
-            print(describe(item))
-    if failed:
+        errors += map(describe, found.by("error"))
+        # Braces that are still in a text were written with {{ }} on purpose; build() refuses the others.
+        warnings += [describe(item) for item in found.by("warning") if item["code"] != "W_LITERAL_PLACEHOLDER"]
+    for line in dict.fromkeys(errors + warnings):  # both platforms can report the same thing
+        print(line)
+    if errors:
         print("Nothing written. Fix the errors in the spec and build again; references/lint-rules.md explains the codes.")
         return 1
 
@@ -204,7 +206,8 @@ def main():
     output = args.output or safe_filename(b.name) + ".unsigned.shortcut"
     os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
     b.dump(output, plistlib.FMT_XML if args.xml else plistlib.FMT_BINARY)
-    print('Wrote "%s" (%d actions), still unsigned.\nNext: sign_shortcut.py "%s"' % (output, len(b.actions), output))
+    count = len(b.actions)
+    print('Wrote "%s" (%d action%s), still unsigned.\nNext: sign_shortcut.py "%s"' % (output, count, "" if count == 1 else "s", output))
     return 0
 
 

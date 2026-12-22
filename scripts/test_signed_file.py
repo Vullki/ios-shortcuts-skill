@@ -8,15 +8,19 @@ so the decoder is checked against a known answer and not against itself.
 """
 import base64
 import hashlib
+import json
 import os
+from pathlib import Path
 import plistlib
 import random
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from signed_file import SignedFileError, read_signed, read_signed_plist
+from build_shortcut import build
+from signed_file import SignedFileError, icloud_link, read_signed, read_signed_plist
 
 # 90 actions: large enough that Apple's encoder picks LZFSE (block magic bvx2).
 LZFSE_SAMPLE = (14443, "993be6104eba7aa9abfdecfd9a7d37ddc254447a6ea036275ee55b87d8fd9d24", """
@@ -280,6 +284,29 @@ class ToolsOpenSignedFiles(unittest.TestCase):
                     self.assertEqual(done.returncode, 1)
                     self.assertIn(words, done.stdout)
                     self.assertNotIn("Traceback", done.stdout)
+
+
+class SignedByApple(unittest.TestCase):
+    """examples/Open First URL in Clipboard.shortcut: built from the spec beside it and signed on 2026-12-22."""
+
+    def setUp(self):
+        self.examples = Path(__file__).resolve().parent.parent / "examples"
+        self.signed = (self.examples / "Open First URL in Clipboard.shortcut").read_bytes()
+
+    def test_it_holds_the_shortcut_that_was_signed(self):
+        def steps(plist):
+            written = json.dumps(plist["WFWorkflowActions"], sort_keys=True)
+            return re.sub(r"[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}", "UUID", written)
+
+        spec = json.loads((self.examples / "open-first-url.json").read_text(encoding="utf-8"))
+        self.assertEqual(steps(read_signed_plist(self.signed)), steps(build(spec).to_plist()))
+
+    def test_its_icloud_link(self):
+        self.assertEqual(icloud_link(self.signed), "https://www.icloud.com/shortcuts/d0655090194b4d8f83da3698e53b4f1d")
+
+    def test_files_without_a_link(self):
+        for data in (container([unpack(LZVN_SAMPLE)]), self.signed[:300], b"AEA1", b""):
+            self.assertIsNone(icloud_link(data))
 
 
 if __name__ == "__main__":

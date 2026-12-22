@@ -22,15 +22,13 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from apple_actions import ACTIONS, CONDITIONS, closest, condition_code, field_kind  # noqa: E402
 from shortcut_lib import (  # noqa: E402
-    A, BLOCKS, BRACES_BELONG, COUNT, EACH, IF, LOOP_VARIABLE, MENU, PLACEHOLDER, UUID_RE, ShortcutFileError, is_number,
-    load_shortcut, references, utf16_len)
+    A, BLOCKS, BRACES_BELONG, COUNT, EACH, IF, LOOP_VARIABLE, MENU, PLACEHOLDER, UUID_RE, ShortcutFileError,
+    has_old_format, is_number, load_shortcut, references, utf16_len)
 
 try:  # keep UTF-8 printable on legacy Windows consoles (cp1252)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
-
-OLD_APP = 1000  # iOS converts what app versions below this (before iOS 13) wrote, so their fields look different
 
 MADE_UP_UUID_RE = re.compile(r"(.)\1{7}-(.)\2{3}-(.)\3{3}-(.)\4{3}-(.)\5{11}")
 RANGE_RE = re.compile(r"\{(\d+), (\d+)\}")
@@ -184,8 +182,7 @@ def validate(plist, target="ios", min_os=None):
         return f
     check_root(f, plist)
     actions = list(readable_actions(f, plist["WFWorkflowActions"]))
-    version = re.match(r"\d+", str(plist.get("WFWorkflowClientVersion") or ""))
-    old = bool(version) and int(version.group()) < OLD_APP
+    old = has_old_format(plist)
     checks_device = any(ident == A + "getdevicedetails" or any(ref["Type"] == "DeviceDetails" for ref in references(params))
                         for _, ident, params in actions)
     for index, ident, params in actions:

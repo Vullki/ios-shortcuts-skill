@@ -33,7 +33,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from private_data import find_private_data  # noqa: E402
-from shortcut_lib import ShortcutFileError, installed_name, load_shortcut  # noqa: E402
+from shortcut_lib import ShortcutFileError, has_old_format, installed_name, load_shortcut  # noqa: E402
 from signed_file import MAGIC, SignedFileError, icloud_link, read_signed_plist  # noqa: E402
 from validate_shortcut import validate  # noqa: E402
 
@@ -78,7 +78,7 @@ def main(argv=None):
                         help="sign although the lint finds errors, for a shortcut that already works on an iPhone")
     parser.add_argument("--force", action="store_true", help="replace the output file if it exists")
     parser.add_argument("--allow-unverified", action="store_true",
-                        help="keep a signed file that cannot be opened here to compare it with the original")
+                        help="keep a signed file that cannot be compared with the original")
     args = parser.parse_args(argv)
     try:
         return run(args)
@@ -294,9 +294,18 @@ def check_result(sent, signed, allow_unverified):
             return ". It could not be compared with the original, so look through it on the iPhone before running it"
         raise SignError("The signed file could not be opened to compare it with the original: %s "
                         "To keep it anyway, add --allow-unverified." % exc) from None
-    if any((sent.get(key) or None) != (received.get(key) or None) for key in BEHAVIOUR):
+    if all((sent.get(key) or None) == (received.get(key) or None) for key in BEHAVIOUR):
+        return " and checked: it holds exactly the actions that were sent"
+    if not has_old_format(sent) or action_names(sent) != action_names(received):
         raise SignError("The service sent back a different shortcut, so it was thrown away.")
-    return " and checked: it holds exactly the actions that were sent"
+    if not allow_unverified:
+        raise SignError("This shortcut has the old format from before iOS 13. Apple updates it while signing, so it came back "
+                        "changed, with the same actions in the same order. To keep it, add --allow-unverified.")
+    return ". Apple updated its old format, so compare both files with inspect_shortcut.py before running it"
+
+
+def action_names(plist):
+    return [action.get("WFWorkflowActionIdentifier") for action in plist.get("WFWorkflowActions") or [] if isinstance(action, dict)]
 
 
 def save(path, data, force):

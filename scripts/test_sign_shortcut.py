@@ -276,6 +276,22 @@ class RefusesWrongResults(SigningCase):
     def test_allow_unverified_never_accepts_a_different_shortcut(self):
         self.refused(Answer(signed_copy(workflow("Changed"))), words=["different shortcut"], args=["--allow-unverified"])
 
+    def test_an_old_shortcut_comes_back_updated_by_apple(self):
+        self.write(workflow(WFWorkflowClientVersion="300"))
+        updated = workflow(WFWorkflowClientVersion="300")
+        updated["WFWorkflowActions"][0]["WFWorkflowActionParameters"]["WFInput"] = "the result of the action before"
+        self.refused(Answer(signed_copy(updated)), words=["old format", "--allow-unverified"])
+        self.service.answers = [Answer(signed_copy(updated))]
+        code, text = self.sign_hosted("--allow-unverified")
+        self.assertEqual(code, 0, text)
+        self.assertIn("inspect_shortcut.py", text)
+
+    def test_an_old_shortcut_with_other_actions_is_refused(self):
+        self.write(workflow(WFWorkflowClientVersion="300"))
+        other = workflow(WFWorkflowClientVersion="300")
+        other["WFWorkflowActions"] *= 2
+        self.refused(Answer(signed_copy(other)), words=["different shortcut"], args=["--allow-unverified"])
+
     def test_the_service_explains_its_error(self):
         self.refused(Answer.error(422, "invalid_workflow", "It has no actions."), words=["invalid_workflow", "It has no actions."])
 

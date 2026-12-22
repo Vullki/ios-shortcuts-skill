@@ -391,6 +391,15 @@ class Command(BuildCase):
         self.assertEqual(self.run_build(spec, "--target", "macos")[0], 0)
         self.assertEqual(self.run_build(spec, "--target", "both")[0], 1)
 
+    def test_braces_written_on_purpose_need_no_warning(self):
+        name = {"do": "text", "text": "x", "as": "one"}
+        _, said, _ = self.run_build({"name": "Braces", "actions": [name, {"do": "show", "text": "{one} {{one}}"}]})
+        self.assertNotIn("WARNING", said)
+
+    def test_a_finding_for_both_platforms_is_shown_once(self):
+        _, said, _ = self.run_build({"name": "Twice", "actions": [{"do": "text", "text": "Hi", "as": "greeting"}]}, "--target", "both")
+        self.assertEqual(said.count("W_NO_VISIBLE_OUTPUT"), 1, said)
+
     def test_a_mistake_in_the_spec_is_one_plain_sentence(self):
         code, said, files = self.run_build({"name": "Test", "actions": [{"do": "show", "text": "{x}"}]})
         self.assertEqual((code, files), (1, {}))

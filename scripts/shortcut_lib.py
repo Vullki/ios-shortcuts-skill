@@ -55,6 +55,12 @@ def installed_name(path):
     return re.sub(r"(\.unsigned)?\.(shortcut|plist)$", "", os.path.basename(str(path)), flags=re.IGNORECASE)
 
 
+def has_old_format(plist):
+    """Made before iOS 13. Shortcuts updates such a file when it opens or signs it, so its fields still look different."""
+    version = re.match(r"\d+", str(plist.get("WFWorkflowClientVersion") or ""))
+    return bool(version) and int(version.group()) < 1000
+
+
 # --- values ------------------------------------------------------------------
 
 def is_number(value):
