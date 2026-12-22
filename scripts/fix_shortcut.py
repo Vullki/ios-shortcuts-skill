@@ -92,7 +92,7 @@ def fix_variables(value):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("file")
+    ap.add_argument("file", help="a .shortcut file, signed or not, or an iCloud link")
     ap.add_argument("-o", "--output", required=True, help="where to write the repaired shortcut")
     ap.add_argument("--target", choices=["ios", "macos", "both"], default="ios", help="ios covers iPhone and iPad (default)")
     ap.add_argument("--min-os", type=int, help="oldest OS version the shortcut has to run on, such as 18")

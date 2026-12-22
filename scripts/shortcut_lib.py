@@ -15,6 +15,7 @@ import uuid
 from xml.parsers.expat import ExpatError
 
 from apple_actions import CONDITIONS, PREFIX as A, condition_code, field_kind
+from icloud import LinkError, read_link
 from signed_file import MAGIC as SIGNED_MAGIC, SignedFileError, read_signed_plist
 
 PLACEHOLDER = "\ufffc"  # the character that marks the place of a variable inside a text
@@ -36,14 +37,16 @@ class ShortcutFileError(ValueError):
 
 
 def load_shortcut(path):
-    """The shortcut in a .shortcut or .plist file, signed or not, as a dictionary."""
+    """The shortcut in a .shortcut or .plist file, signed or not, or behind an iCloud link, as a dictionary."""
     try:
+        if re.match(r"\s*https?://", str(path)):
+            return read_link(str(path).strip())
         with open(path, "rb") as f:
             data = f.read()
         return read_signed_plist(data) if data.startswith(SIGNED_MAGIC) else plistlib.loads(data)
     except FileNotFoundError:
         raise ShortcutFileError("File not found: %s" % path) from None
-    except SignedFileError as exc:
+    except (LinkError, SignedFileError) as exc:
         raise ShortcutFileError("%s: %s" % (path, exc)) from None
     except (OSError, ValueError, ExpatError) as exc:
         raise ShortcutFileError("%s is not a .shortcut file that can be read (%s)."
@@ -111,20 +114,20 @@ def token_string(text, refs):
             "WFSerializationType": "WFTextTokenString"}
 
 
-def spell_out(value, mark="%s"):
+def variable_name(ref):
+    return str(ref.get("OutputName") or ref.get("VariableName")
+               or {"ExtensionInput": "Shortcut Input"}.get(ref.get("Type"), ref.get("Type")))
+
+
+def spell_out(value, name=variable_name):
     """The characters of a text with variables, with the name of each variable in its place."""
     refs = {int(key[1:].split(",")[0]): ref for key, ref in (value.get("attachmentsByRange") or {}).items()}
     out, offset = "", 0
     for char in value.get("string", ""):
         ref = refs.get(offset)
-        out += mark % variable_name(ref) if ref else char
+        out += name(ref) if ref else char
         offset += utf16_len(char)
     return out
-
-
-def variable_name(ref):
-    return str(ref.get("OutputName") or ref.get("VariableName")
-               or {"ExtensionInput": "Shortcut Input"}.get(ref.get("Type"), ref.get("Type")))
 
 
 # --- UUIDs and icons ---------------------------------------------------------

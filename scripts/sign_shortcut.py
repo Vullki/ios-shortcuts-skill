@@ -7,7 +7,8 @@ free web service does it (Shortcuty by default, or another one with --server).
 That upload needs the person's approval: the first run uploads nothing, shows what
 would be sent, and prints the code that the second run needs.
 
-Either way Apple keeps a copy on iCloud. Its link installs the shortcut too.
+Either way Apple keeps a copy on iCloud. Its link installs the shortcut too, and
+"Say Hello.qr.png" is that link for the camera of the iPhone.
 
 Exit codes: 0 signed, 1 not signed, 3 waiting for approval.
 """
@@ -33,9 +34,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from private_data import find_private_data  # noqa: E402
+from qr_code import qr_png  # noqa: E402
 from shortcut_lib import ShortcutFileError, has_old_format, installed_name, load_shortcut  # noqa: E402
 from signed_file import MAGIC, SignedFileError, icloud_link, read_signed_plist  # noqa: E402
-from validate_shortcut import validate  # noqa: E402
+from validate_shortcut import name_of, validate  # noqa: E402
 
 SERVER = "https://sign.shortcuty.app/api/v1/sign"
 WEB_PAGE = "https://sign.shortcuty.app"
@@ -99,7 +101,7 @@ def run(args):
     name = installed_name(output)
     data = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
 
-    signed, how, copy = None, "by this Mac", "Apple keeps a copy on iCloud"
+    signed, how, rename = None, "by this Mac", ""
     if args.backend == "native" or args.backend == "auto" and sys.platform == "darwin":
         try:
             signed = native_sign(data, args.mode, name)
@@ -126,13 +128,17 @@ def run(args):
                             "  open %s, choose %s,\n  and save the signed file as %s"
                             % (exc, WEB_PAGE, args.source, output.name)) from None
         how = "by %s%s" % (host, check_result(plist, signed, args.allow_unverified))
-        copy = 'the service calls it "input" there, so rename it after installing it this way'
+        rename = ' The service calls it "input" there, so rename it afterwards.'
 
     save(output, signed, args.force)
-    print('Signed %s.\nFile: %s\nName on the iPhone: "%s" (taken from the file name)' % (how, output, name))
+    print('Signed %s.\n\nFile: %s\n  On the iPhone it is called "%s", like the file.' % (how, output, name))
     link = icloud_link(signed)
     if link:
-        print("Installs it too: %s\n  (%s; anyone with the link or the file can read it)" % (link, copy))
+        picture = output.with_name(name + ".qr.png")
+        save(picture, qr_png(link), force=True)
+        print("Link: %s\n  Opened on the iPhone, it installs the shortcut too.%s" % (link, rename))
+        print("QR code: %s\n  The same link for the camera of the iPhone, to scan from a computer's screen." % picture)
+        print("\nApple keeps the copy behind this link on iCloud. Anyone with the file or the link can read all of it.")
     return 0
 
 
@@ -141,7 +147,7 @@ def run(args):
 def check_lint(plist, target, min_os, allow_errors):
     for platform in ("ios", "macos") if target == "both" else (target,):
         errors = [error for error in validate(plist, platform, min_os).by("error")
-                  if not allow_errors or error["code"] in ("E_ROOT", "E_NO_ACTIONS")]
+                  if not allow_errors or error["code"] in ("E_ROOT", "E_NO_ACTIONS", "E_BAD_ACTION")]
         if errors:
             raise SignError("Fix these lint errors first:\n%s\nIf this shortcut already works on an iPhone, add --allow-errors."
                             % "\n".join("  [%s] %s" % (error["code"], error["message"]) for error in errors))
@@ -188,7 +194,8 @@ def approval_code(server, data):
 
 
 def ask_first(plist, name, size, host, code, previous):
-    count = len(plist["WFWorkflowActions"])
+    actions = plist["WFWorkflowActions"]
+    count = len(actions)
     print("Nothing was uploaded yet: a web service has to sign this shortcut, and the person must agree first.\n")
     if previous:
         print("  The code %s does not match: the shortcut or the service changed since it was shown.\n" % previous)
@@ -198,11 +205,14 @@ def ask_first(plist, name, size, host, code, previous):
     found = find_private_data(plist)
     if found:
         print("  Looks private (shortened here, sent in full):")
-        for item in found[:20]:
-            where = "setup" if item.action is None else "action %d" % (item.action + 1)
-            print("    - %s: %s %s" % (where, item.kind, item.shown))
-        if len(found) > 20:
-            print("    - and %d more" % (len(found) - 20))
+        lines = list(dict.fromkeys("%s: %s %s" % (
+            "Settings" if item.action is None else name_of(actions[item.action].get("WFWorkflowActionIdentifier")), item.kind, item.shown)
+            for item in found))
+        for line in lines[:20]:
+            print("    - " + line)
+        if len(lines) > 20:
+            print("    - and %d more" % (len(lines) - 20))
+        print('  None of it has to be sent: a "text" step with an "importQuestion" lets the iPhone ask for it while installing.')
     else:
         print("  No phone numbers, emails, contacts, places, passwords or keys were recognized in it.")
     print("\nShow this to the person. When they agree, run the same command again with:\n  --accept-upload %s" % code)

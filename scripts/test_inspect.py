@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Tests for the list of actions that inspect_shortcut.py prints.
+
+    python scripts/test_inspect.py
+"""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from build_shortcut import build
+import inspect_shortcut
+
+
+class Inspect(unittest.TestCase):
+    def shown(self, *steps, **settings):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "My Test.shortcut")
+            build({"name": "x", "actions": list(steps), **settings}).dump(path)
+            said = StringIO()
+            with patch.object(sys, "argv", ["inspect_shortcut.py", str(path)]), redirect_stdout(said):
+                inspect_shortcut.main()
+        return said.getvalue()
+
+    def lines(self, *steps, **settings):
+        """The list of actions without the settings above it."""
+        return self.shown(*steps, **settings).split("\n\n", 1)[1].rstrip("\n").split("\n")
+
+    def test_actions_have_their_names_from_the_app_and_blocks_are_indented(self):
+        self.assertEqual(self.lines(
+            {"do": "getclipboard", "as": "clip"},
+            {"do": "if", "input": "{clip}", "condition": "contains", "compare": "cat 🐈"},
+            {"do": "show", "text": "Found: {clip}"},
+            {"do": "else"},
+            {"do": "repeat", "count": 2, "as": "round"},
+            {"do": "show", "text": "{round}"},
+            {"do": "endrepeat"},
+            {"do": "endif", "as": "result"}), [
+                "  0. Get Clipboard (getclipboard) -> clip",
+                "  1. If (conditional)",
+                "       WFInput = <clip>",
+                "       WFCondition = 99 (contains)",
+                "       WFConditionalActionString = 'cat 🐈'",
+                "  2.   Show Content (showresult)",
+                "         Text = 'Found: <clip>'",
+                "  3. Otherwise",
+                "  4.   Repeat (repeat.count)",
+                "         WFRepeatCount = 2",
+                "  5.     Show Content (showresult)",
+                "           Text = '<var:Repeat Index>'",
+                "  6.   End Repeat",
+                "  7. End If -> result"])
+
+    def test_menus(self):
+        self.assertEqual(self.lines(
+            {"do": "menu", "prompt": "Which?", "items": ["Tea", "Hot {input}"]},
+            {"do": "case", "title": "Tea"}, {"do": "case", "title": "Hot {input}"}, {"do": "endmenu"}), [
+                "  0. Choose from Menu (choosefrommenu)",
+                "       WFMenuPrompt = 'Which?'",
+                "       WFMenuItems = ['Tea', 'Hot <Shortcut Input>']",
+                "  1. Case 'Tea'",
+                "  2. Case 'Hot <Shortcut Input>'",
+                "  3. End Menu"])
+
+    def test_dictionaries_and_lists_read_like_json(self):
+        shown = self.shown({"do": "getclipboard", "as": "clip"}, {
+            "do": "download", "url": "https://example.com", "json": {
+                "text": "{clip}", "count": 3, "on": True, "tags": ["a", "{clip}"], "from": {"app": "x"}}})
+        self.assertIn("WFJSONValues = {'text': '<clip>', 'count': 3, 'on': True, 'tags': ['a', '<clip>'], 'from': {'app': 'x'}}", shown)
+
+    def test_settings_that_matter_to_a_person(self):
+        shown = self.shown({"do": "text", "text": "Sam", "importQuestion": "What is your name?"}, {"do": "comment", "text": "hi"},
+                           types=["ActionExtension"], inputClasses=["WFURLContentItem", "WFStringContentItem"])
+        self.assertIn("Name: My Test (from the file name)", shown)
+        self.assertIn("Share sheet: yes, for URL, String", shown)
+        self.assertIn("Asks while installing: 'What is your name?' (fills action 0)", shown)
+        self.assertIn("Actions: 2", shown)
+        plain = self.shown({"do": "comment", "text": "hi"})
+        self.assertIn("Share sheet: no", plain)
+        self.assertNotIn("Asks while installing", plain)
+
+    def test_details_of_a_variable(self):
+        def part(offset, **extra):
+            return {"{%d, 1}" % offset: {"Type": "Variable", "VariableName": "it", "Aggrandizements": [extra]}}
+
+        text = {"Value": {"string": "\ufffc \ufffc \ufffc \ufffc", "attachmentsByRange": {
+            **part(0, Type="WFPropertyVariableAggrandizement", PropertyName="City"),
+            **part(2, Type="WFDictionaryValueVariableAggrandizement", DictionaryKey="a.b"),
+            **part(4, Type="WFCoercionVariableAggrandizement", CoercionItemClass="WFNumberContentItem"),
+            **part(6, Type="WFDateFormatVariableAggrandizement", WFDateFormatStyle="Custom", WFDateFormat="yyyy")}},
+            "WFSerializationType": "WFTextTokenString"}
+        shown = self.shown({"do": "raw", "identifier": "is.workflow.actions.gettext", "parameters": {"WFTextActionText": text}})
+        self.assertIn("'<var:it.City> <var:it[a.b]> <var:it as Number> <var:it as yyyy>'", shown)
+
+    def test_actions_of_other_apps_keep_their_whole_identifier(self):
+        self.assertEqual(self.lines({"do": "raw", "identifier": "com.example.app.DoIt", "parameters": {"count": 2}}),
+                         ["  0. com.example.app.DoIt", "       count = 2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

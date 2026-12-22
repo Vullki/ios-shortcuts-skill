@@ -23,6 +23,7 @@ import unittest
 from unittest.mock import patch
 
 from apple_actions import ACTIONS
+from qr_code import qr_png
 import sign_shortcut as sign
 from signed_file import read_signed_plist
 from test_signed_file import archive, container, stored
@@ -149,9 +150,13 @@ class AsksBeforeUploading(SigningCase):
     def test_first_run_lists_private_data_shortened(self):
         self.write(workflow("Call +15555550100"))
         _, text = self.run_tool("--backend", "hosted")
-        self.assertIn("phone number", text)
-        self.assertIn("+155…00", text)
+        self.assertIn("Show Content: phone number +155…00", text)
         self.assertNotIn("5555550100", text)
+        self.assertIn("importQuestion", text)
+
+    def test_nothing_private_needs_no_advice(self):
+        _, text = self.run_tool("--backend", "hosted")
+        self.assertNotIn("importQuestion", text)
 
     def test_permission_covers_only_the_file_that_was_shown(self):
         code = self.approval()
@@ -199,6 +204,20 @@ class SignsWithTheService(SigningCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(read_signed_plist(self.output.read_bytes())["WFWorkflowActions"], workflow()["WFWorkflowActions"])
         self.assertIn('"Say Hello"', text)
+
+    def test_draws_the_link_for_the_camera_of_the_iphone(self):
+        picture = self.folder / "Say Hello.qr.png"
+        picture.write_bytes(b"from an earlier shortcut")
+        _, text = self.sign_hosted()
+        self.assertEqual(picture.read_bytes(), qr_png("https://www.icloud.com/shortcuts/" + LINK_ID.decode()))
+        self.assertIn(str(picture), text)
+
+    def test_no_link_no_picture(self):
+        with patch.object(sign, "icloud_link", return_value=None):
+            code, text = self.sign_hosted()
+        self.assertEqual(code, 0)
+        self.assertEqual([path.name for path in self.folder.iterdir() if path.suffix == ".png"], [])
+        self.assertNotIn("icloud.com", text)
 
     def test_prints_the_icloud_link_and_the_name_it_installs_under(self):
         _, text = self.sign_hosted()
@@ -363,6 +382,10 @@ class StopsBeforeUploading(SigningCase):
         self.write(broken)
         self.stopped(words=["--allow-errors"])
         self.assertEqual(self.sign_hosted("--allow-errors")[0], 0)
+
+    def test_errors_that_no_working_shortcut_has(self):
+        self.write(workflow(WFWorkflowActions=["not an action"]))
+        self.stopped("--allow-errors", words=["E_BAD_ACTION"])
 
     def test_the_oldest_ios_only_counts_when_it_is_named(self):
         new = workflow()

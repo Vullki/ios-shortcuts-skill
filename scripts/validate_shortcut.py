@@ -6,7 +6,8 @@
     python validate_shortcut.py "Say Hello.shortcut" --min-os 18     # has to run on iOS 18 too
 
 An error means part of the shortcut will not work on the device. A warning is worth
-a look. references/lint-rules.md explains every code. Signed files are read too.
+a look. references/lint-rules.md explains every code. Signed files and iCloud links
+work too.
 
 Exit codes: 0 no errors, 1 errors (or warnings, with --fail-on-warning).
 """
@@ -513,7 +514,7 @@ def describe(item):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("file")
+    ap.add_argument("file", help="a .shortcut file, signed or not, or an iCloud link")
     ap.add_argument("--target", choices=["ios", "macos", "both"], default="ios", help="ios covers iPhone and iPad (default)")
     ap.add_argument("--min-os", type=int, help="oldest OS version the shortcut has to run on, such as 18")
     ap.add_argument("--json", action="store_true")
