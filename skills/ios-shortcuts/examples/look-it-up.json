@@ -1,0 +1,16 @@
+{
+  "name": "Look It Up",
+  "icon": { "glyph": "magnifyingGlass", "color": "blue" },
+  "actions": [
+    { "do": "comment", "text": "Asks Wikipedia and shows the first lines of the article. For another language, change the \"en\" in the address." },
+    { "do": "ask", "prompt": "What do you want to look up?", "as": "Topic" },
+    { "do": "raw", "identifier": "is.workflow.actions.urlencode", "parameters": { "WFInput": "{Topic}", "WFEncodeMode": "Encode" }, "as": "Encoded" },
+    { "do": "download", "url": "https://en.wikipedia.org/api/rest_v1/page/summary/{Encoded}", "as": "Answer" },
+    { "do": "getdict", "input": "{Answer}", "key": "extract", "as": "Summary" },
+    { "do": "if", "input": "{Summary}", "condition": "has any value" },
+    { "do": "show", "text": "{Summary}" },
+    { "do": "else" },
+    { "do": "alert", "title": "Nothing found", "message": "Wikipedia has no article called \"{Topic}\"." },
+    { "do": "endif" }
+  ]
+}

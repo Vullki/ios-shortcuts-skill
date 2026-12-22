@@ -9,11 +9,13 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import unittest
 from urllib.parse import unquote
 
+import check_encoding
 from paths import ROOT, SCRIPTS, SKILL
 from apple_actions import ACTIONS, CONDITIONS
 from build_shortcut import SETTINGS, VERBS, build
@@ -154,6 +156,17 @@ class Guides(unittest.TestCase):
         for path in specs:
             with self.subTest(spec=os.path.basename(path)):
                 self.assertEqual(complaints(json.loads(read(path))), [])
+
+    def test_the_walkthrough_shows_what_the_scripts_print(self):
+        shown = re.findall(r"```bash\npython (.*)\n```\n\n```text\n((?:.+\n|\n)+?)```", read("docs/demo-walkthrough.md"))
+        self.assertGreaterEqual(len(shown), 3)
+        for command, output in shown:
+            with self.subTest(command=command):
+                done = subprocess.run([sys.executable, *shlex.split(command)], cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8")
+                self.assertEqual(done.stdout, output)
+
+    def test_every_text_file_is_clean_utf8(self):
+        self.assertEqual(check_encoding.find_problems(), [])
 
     def test_the_license_travels_with_the_skill(self):
         self.assertEqual(read(IN_SKILL + "LICENSE"), read("LICENSE"))

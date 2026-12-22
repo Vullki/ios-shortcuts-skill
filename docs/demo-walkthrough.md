@@ -1,151 +1,119 @@
-# Demo walkthrough: broken -> diagnosed -> fixed
+# Walkthrough: why does this shortcut fail?
 
-This is the skill's flagship debugging demo. A realistic shortcut — *lowercase the clipboard, strip a leading `posted:` marker, and send the result* — ships with six planted bugs. We diagnose it without opening Shortcuts.app, fix the design-level bugs in the spec, and rebuild it clean.
+This shortcut should take the copied text, make it lower case, remove a leading "posted:" and send the rest as
+a message. It does none of that. Here is how the skill finds out why, on any computer and without opening the
+Shortcuts app.
 
-Everything here runs on any OS. Only the final signing step needs a Mac.
+An agent with this skill takes these steps by itself. The commands are here for everyone who wants to watch, or
+to do it by hand. Run them in the folder of this repository. If your computer does not know `python`, write
+`python3` on Linux and Mac, or `py` on Windows.
 
----
-
-## 1. The broken shortcut
-
-Spec: [`examples/broken-post-clipboard.json`](../examples/broken-post-clipboard.json)  
-Built fixture: `examples/broken-post-clipboard.shortcut` (regenerate with `py scripts/make_fixture.py` — it uses a fixed UUID seed, so the rebuilt file is byte-identical to the committed one)
-
-```bash
-py scripts/inspect_shortcut.py examples/broken-post-clipboard.shortcut
-```
-
-```
-name:            Broken Post Clipboard
-actions: 7
-----------------------------------------------------------------------
-  0. getclipboard  [as=clip]
-  1. runshellscript  [as=lower]
-      WFScript = 'printf \'%s\' "$1" | tr \'[:upper:]\' \'[:lower:]\''
-  2. conditional  [mode=0, group=g1...]
-      WFCondition = 99
-  3. gettext  [as=draft]
-      WFTextActionText = "<clip>"
-  4. text.replace  [as=body]
-      WFReplaceTextFind = '^posted\\s*:?\\s*'
-      WFReplaceTextRegularExpression = True
-      WFReplaceTextReplace = ''
-      text = 'placeholder'
-  5. math  [as=math]
-      WFMathOperand = '10'
-      WFMathOperation = '/'
-  6. setclipboard
-      WFInput = <clip>
-```
-
-Read that list once and the shape of the trouble is already visible: a shell script on what is meant to be an iPhone shortcut, an `If` with no input, a Replace Text carrying another action's key, an ASCII division sign, and no `End If` anywhere.
-
-## 2. Diagnose: lint both targets and diff
+## 1. Look inside
 
 ```bash
-py scripts/validate_shortcut.py examples/broken-post-clipboard.shortcut --target ios   --min-os 26
-py scripts/validate_shortcut.py examples/broken-post-clipboard.shortcut --target macos --min-os 26
+python skills/ios-shortcuts/scripts/inspect_shortcut.py docs/broken-post-clipboard.shortcut
 ```
 
-| Code | iOS | macOS | Meaning |
-|---|:---:|:---:|---|
-| `E_MACOS_ONLY` | **error** | — | `runshellscript` does not exist on iPhone/iPad |
-| `E_COND_NO_INPUT` | error | error | `If` (mode 0) has no `WFInput` — nothing is being tested |
-| `E_COND_LITERAL` | error | error | Condition `99` (contains) requires `WFConditionalActionString` |
-| `E_INPUT_KEY` | error | error | `text.replace` carries `text`, a key that belongs to `text.changecase` |
-| `E_MATH_OP` | error | error | `WFMathOperation` is ASCII `/`; Shortcuts expects `÷` (U+00F7) |
-| `E_UNCLOSED_GROUP` | error | error | Group `g1` opens at action[2] and never closes |
+```text
+Name: broken-post-clipboard (from the file name)
+Share sheet: no
+Icon: glyph 59511, colour 431817727
+Made with: Shortcuts 2700.0.4
+Actions: 7
 
-**Result: iOS = 6 errors, macOS = 5 errors.**
+  0. Get Clipboard (getclipboard) -> clip
+  1. Run Shell Script (runshellscript) -> lower
+       WFScript = 'printf \'%s\' "$1" | tr \'[:upper:]\' \'[:lower:]\''
+  2. If (conditional)
+       WFCondition = 99 (contains)
+  3.   Text (gettext) -> draft
+         WFTextActionText = '<clip>'
+  4.   Replace Text (text.replace) -> body
+         WFReplaceTextFind = '^posted\\s*:?\\s*'
+         WFReplaceTextReplace = ''
+         WFReplaceTextRegularExpression = True
+         text = 'placeholder'
+  5.   Calculate (math) -> math
+         WFMathOperation = '/'
+         WFMathOperand = 10
+  6.   Copy to Clipboard (setclipboard)
+         WFInput = <clip>
+```
 
-That one-row difference is the whole point of the target-diff: `E_MACOS_ONLY` appears only in the iOS run, so *that* bug is platform-specific by definition. The other five fail everywhere — they are design bugs, not platform bugs. You get that split in seconds, without reading a single action by hand.
+The list already looks suspicious: a shell script in an iPhone shortcut, an If with nothing to test, and no
+End If.
 
-Warnings worth noting: `W_ICON_COLOR` (icon has a glyph but no colour) and `W_NO_VISIBLE_OUTPUT` (the shortcut ends on `setclipboard`, so a successful run shows the user nothing).
-
-Machine-readable form for agents and CI:
+## 2. Check it
 
 ```bash
-py scripts/validate_shortcut.py examples/broken-post-clipboard.shortcut --target both --min-os 26 --json
+python skills/ios-shortcuts/scripts/validate_shortcut.py docs/broken-post-clipboard.shortcut
 ```
 
-## 3. Try the safe fixer — and watch it refuse
+```text
+docs/broken-post-clipboard.shortcut, checked for iPhone and iPad
+  ERROR E_MACOS_ONLY action[1] Run Shell Script: This action only works on a Mac; on iPhone and iPad the shortcut stops here.
+  ERROR E_INPUT_KEY action[1] Run Shell Script: Run Shell Script has no field 'WFScript', and its 'Script' is missing, so the action arrives empty.
+  ERROR E_COND_NO_INPUT action[2] If: This If has no input (WFInput), so there is nothing to test.
+  ERROR E_COND_LITERAL action[2] If: This If checks "contains", but the value to compare with is missing: WFConditionalActionString.
+  ERROR E_INPUT_KEY action[4] Replace Text: Replace Text has no field 'text', and its 'WFInput' is missing, so the action arrives empty.
+  ERROR E_MISSING_FIELD action[5] Calculate: Calculate needs 'WFInput'.
+  ERROR E_MATH_OP action[5] Calculate: Shortcuts does not know the sign '/' and adds instead. Write '÷'.
+  ERROR E_UNCLOSED_GROUP action[2] If: This block is never closed. Add its end action with the same GroupingIdentifier.
+  INFO I_UNUSED_OUTPUT action[1] Run Shell Script: Nothing uses the output 'lower'.
+  INFO I_UNUSED_OUTPUT action[3] Text: Nothing uses the output 'draft'.
+  INFO I_UNUSED_OUTPUT action[4] Replace Text: Nothing uses the output 'body'.
+  INFO I_UNUSED_OUTPUT action[5] Calculate: Nothing uses the output 'math'.
+  FAILED: 8 error(s), 0 warning(s)
+```
+
+Every line names the broken action and says what is wrong with it.
+[lint-rules.md](../skills/ios-shortcuts/references/lint-rules.md) explains each code.
+
+**"But it works on my Mac."** Add `--target macos` and compare the two lists. Seven of the eight errors stay, so
+those are mistakes on every device. Only `E_MACOS_ONLY` disappears, and that is what separates the Mac from the
+iPhone. `--min-os 18` compares iOS versions in the same way.
+
+## 3. Let the repair script try
 
 ```bash
-py scripts/fix_shortcut.py examples/broken-post-clipboard.shortcut -o fixed-attempt.shortcut
+python skills/ios-shortcuts/scripts/fix_shortcut.py docs/broken-post-clipboard.shortcut -o fixed.shortcut
 ```
 
+```text
+Nothing written. 1 of 8 error(s) repaired; these need a decision:
+  ERROR E_MACOS_ONLY action[1] Run Shell Script: This action only works on a Mac; on iPhone and iPad the shortcut stops here.
+  ERROR E_INPUT_KEY action[1] Run Shell Script: Run Shell Script has no field 'WFScript', and its 'Script' is missing, so the action arrives empty.
+  ERROR E_COND_NO_INPUT action[2] If: This If has no input (WFInput), so there is nothing to test.
+  ERROR E_COND_LITERAL action[2] If: This If checks "contains", but the value to compare with is missing: WFConditionalActionString.
+  ERROR E_INPUT_KEY action[4] Replace Text: Replace Text has no field 'text', and its 'WFInput' is missing, so the action arrives empty.
+  ERROR E_MISSING_FIELD action[5] Calculate: Calculate needs 'WFInput'.
+  ERROR E_UNCLOSED_GROUP action[2] If: This block is never closed. Add its end action with the same GroupingIdentifier.
 ```
-target ios: before 6E/3W -> after 5E/2W
 
-Refusing to write: 5 error(s) need a design fix, machine repair cannot guess them:
-  [E_MACOS_ONLY] ...
-  [E_COND_NO_INPUT] ...
-  [E_COND_LITERAL] ...
-  [E_INPUT_KEY] ...
-  [E_UNCLOSED_GROUP] ...
-```
+It made the one repair it can prove, `/` to `÷`. The others need a decision: what should the If test, and what
+takes the place of the shell script? The script does not guess, so it writes no file.
 
-The fixer repaired the two things it can *prove* are mechanical — the ASCII `/` became `÷`, and the missing icon colour was filled — then stopped. It will not guess which variable the `If` should test, which action should replace a shell script, or where the missing `End If` belongs. **A fixer that guesses is how broken shortcuts get shipped with confidence.** Exit code `1`, no file written.
+## 4. Decide, and write it again
 
-## 4. Fix the design in the spec
-
-The corrected twin is [`examples/post-clipboard.json`](../examples/post-clipboard.json). Bug by bug:
-
-| Bug | Fix |
+| Broken | Repaired |
 |---|---|
-| `runshellscript` lowercases via `tr` (macOS only) | Built-in `changecase` action — works on iOS, no "Allow Running Scripts" needed |
-| `If` tests nothing, condition `99` has no literal | Test the cleaned body with condition `100` (has any value) — an existence check needs no literal at all |
-| Replace Text uses the `text` key | The builder wires `WFInput` for `replace` automatically |
-| ASCII `/` in a stray math action | Removed — it was dead weight, not a repair target |
-| Group `g1` never closes | Matching `else` + `endif` on the same group |
-| Ends silently on the clipboard | Success branch ends with Show Content; empty branch shows an alert |
+| Run Shell Script makes the text lower case, which only a Mac can do | `changecase` does the same on every device |
+| The If tests nothing | It tests the cleaned text: `"input": "{body}", "condition": "has any value"` |
+| Replace Text gets its text in a field that belongs to Change Case | `replace` writes the right field by itself |
+| A Calculate that nothing needs | Gone |
+| The If never ends | `else` and `endif` |
+| It ends without telling you anything | It shows what was sent, or says that the clipboard is empty |
 
-The guard also changes the *behaviour*, not just the structure: an empty clipboard now produces "Nothing to post" instead of sending an empty message.
+The new version also asks for the phone number on the iPhone, so the number is never in the file. This is the
+whole spec: [post-clipboard.json](../skills/ios-shortcuts/examples/post-clipboard.json).
 
-## 5. Rebuild and verify
-
-```bash
-py scripts/build_shortcut.py examples/post-clipboard.json -o "output/Post Clipboard.shortcut"
-py scripts/validate_shortcut.py "output/Post Clipboard.shortcut" --target ios --min-os 26
-py scripts/inspect_shortcut.py "output/Post Clipboard.shortcut"
-```
-
-```
-0 error(s), 0 warning(s), 7 info
-PASSED: no errors
-```
-
-```
-  0. comment
-  1. getclipboard  [as=clip]
-  2. text.changecase  [as=lower]
-      text = <clip>
-  3. text.replace  [as=body]
-      WFInput = <lower>
-  4. conditional  [mode=0, group=g1...]
-      WFCondition = 100
-      WFInput = { Type: 'Variable', Variable: <body> }
-  5. sendmessage
-  6. showresult
-  7. conditional  [mode=1, group=g1...]
-  8. alert
-  9. conditional  [mode=2, group=g1...]
-```
-
-Same intent, zero errors on both targets, and the control flow visibly opens, branches, and closes. (The remaining `info` findings are unused-output notes — comments and branch markers produce output nothing references, which is expected.)
-
-## 6. Ship it
-
-On a Mac:
+## 5. Build it and sign it
 
 ```bash
-shortcuts sign --mode anyone --input "Post Clipboard.shortcut" --output "Post Clipboard signed.shortcut"
+python skills/ios-shortcuts/scripts/build_shortcut.py skills/ios-shortcuts/examples/post-clipboard.json --target both
+python skills/ios-shortcuts/scripts/sign_shortcut.py "Post Clipboard.unsigned.shortcut"
 ```
 
-Then AirDrop the signed file to the iPhone, or import it on the device and share an iCloud link. Before the first real send: replace the placeholder recipient `+15555550100` in the spec, rebuild, re-lint, and run once with known clipboard text to grant permissions.
-
-No Mac? Deliver the spec plus this walkthrough as a numbered build recipe — every action above maps 1:1 to a Shortcuts.app action. Do not promise an importable file: iOS 15+ imports signed files only, and only macOS can sign.
-
----
-
-**The lesson in one line:** lint both targets first, let the diff sort platform bugs from design bugs, fix design in the spec, and never let a tool write a "fixed" file it cannot prove is clean.
+The first command checks the result for iPhone and Mac before it writes a file. The second one signs it: a Mac
+does that by itself, and on every other computer [Shortcuty](https://shortcuty.app) does it, after you agreed to
+the upload. You get the file for your iPhone, a link, and a QR code to scan.

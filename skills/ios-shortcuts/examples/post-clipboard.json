@@ -1,18 +1,17 @@
 {
   "name": "Post Clipboard",
-  "clientVersion": "2700.0.4",
-  "minimumClientVersion": 900,
-  "inputClasses": ["WFStringContentItem"],
+  "icon": { "glyph": "clipboard", "color": "green" },
   "actions": [
-    { "do": "comment", "text": "Copy some text, then run this shortcut: it lowercases the clipboard, strips a leading \"posted:\" marker, and sends the result as an iMessage. Replace the placeholder recipient before the first run." },
+    { "do": "comment", "text": "Copy some text, then run this: it makes the text lower case, takes a leading \"posted:\" away, and sends the rest as a message." },
+    { "do": "text", "text": "", "importQuestion": "Which phone number should get it? Country code first, such as +15555550100", "as": "number" },
     { "do": "getclipboard", "as": "clip" },
     { "do": "changecase", "input": "{clip}", "case": "lowercase", "as": "lower" },
     { "do": "replace", "input": "{lower}", "find": "^posted\\s*:?\\s*", "replace": "", "regex": true, "as": "body" },
-    { "do": "if", "group": "g1", "input": "{body}", "condition": 100 },
-    { "do": "sendmessage", "recipients": "+15555550100", "content": "Posted: {body}", "showWhenRun": false },
-    { "do": "show", "text": "Posted" },
-    { "do": "else", "group": "g1" },
-    { "do": "alert", "title": "Nothing to post", "message": "Your clipboard is empty. Copy some text, then run this again." },
-    { "do": "endif", "group": "g1" }
+    { "do": "if", "input": "{body}", "condition": "has any value" },
+    { "do": "sendmessage", "recipients": "{number}", "content": "{body}" },
+    { "do": "show", "text": "Sent: {body}" },
+    { "do": "else" },
+    { "do": "alert", "title": "Nothing to send", "message": "Your clipboard is empty. Copy some text, then run this again." },
+    { "do": "endif" }
   ]
 }

@@ -1,12 +1,19 @@
-# Security Policy
+# Security
 
-## Reporting a vulnerability
+## Report a vulnerability
 
-Please report security issues privately via a GitHub security advisory (Repository → Security → Advisories) rather than a public issue. Include the affected script, a minimal spec or plist that reproduces the problem, and the impact you believe it has.
+Please report it privately: **Security > Advisories > Report a vulnerability** in
+[this repository](https://github.com/Vullki/ios-shortcuts-skill/security/advisories/new), or by email to
+contact@vullki.com. Tell us which script it is about, and what someone could do with it. A small file that shows the
+problem helps the most.
 
-## Scope notes
+## Good to know
 
-- This toolchain **parses untrusted `.shortcut` files** with Python's `plistlib`. Treat shortcuts from strangers as untrusted input: lint and inspect before importing, and never import a shortcut you have not read. As Apple puts it: *"Apple cannot verify the authenticity or behavior of shortcuts shared privately."*
-- **Never hardcode API keys, tokens, or passwords** in specs you share. Use `WFWorkflowImportQuestions` or a config file the shortcut reads — see `references/deployment-and-debugging.md`.
-- Signing (`shortcuts sign --mode anyone`) notarizes through iCloud and sends a copy of the shortcut to Apple. Use `--mode people-who-know-me` when a shortcut contains anything sensitive.
-- Generated `.shortcut` files in `output/` are local build artifacts and are git-ignored by default.
+- **Signing makes a shortcut public.** Apple keeps a readable copy on iCloud, and anyone with the file or its link can
+  open it. Keep passwords, keys, phone numbers and addresses out of it and let the iPhone ask for them
+  (`importQuestion`). If a key was in a signed shortcut, replace that key.
+- **Nothing is uploaded without a yes.** Only `sign_shortcut.py` sends a shortcut anywhere: to the signing service, after
+  the person approved that shortcut and that service. The list of private data it shows is a help, not a guarantee.
+- **Shortcuty**, which signs by default on Windows and Linux, is an independent service and not run by us.
+- **Shortcuts from other people** can read your data and send it away. Let your agent explain one before you install it.
+  The scripts only read such files and never run what is inside.

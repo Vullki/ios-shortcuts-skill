@@ -119,8 +119,9 @@ Two kinds need more: the conditions of [Find actions](references/file-format.md#
 Reminders or Find Photos, and [actions of other apps](references/file-format.md#other-apps-actions).
 
 Specs to start from, in `examples/`: `save-link.json` (Share Sheet), `whatsapp-message.json` (a chat with the
-number asked on the iPhone), `send-to-webhook.json` (an API whose address and key the iPhone asks for),
-`open-first-url.json` (clipboard and a list), and `self-test.json` (almost every command).
+number asked on the iPhone), `look-it-up.json` (reads a value from a website and handles "nothing found"),
+`send-to-webhook.json` (an API whose address and key the iPhone asks for), `open-first-url.json` (clipboard and
+a list), and `self-test.json` (almost every command).
 
 ### 3. Build it
 

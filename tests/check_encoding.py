@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""check_encoding.py — verify every text file is clean UTF-8 with LF endings.
+"""Check that every text file is clean UTF-8 with LF line endings. test_docs.py runs this too.
 
     python tests/check_encoding.py
 
-Guards against a real failure mode: a UTF-8 file read as Windows-1252 (or any
-single-byte codepage) and written back as UTF-8. The result imports fine, lints
-fine, and renders on GitHub as mojibake — an em dash (U+2014) becomes "â€"".
-The damage is invisible to a test that only checks for U+FFFD.
+It is here because version 1.0.1 shipped a README that was read as Windows-1252 and
+written back as UTF-8. Such a file looks fine in every other test, but GitHub shows
+wrong characters instead of dashes.
 
-Detection is a round trip: if the file's text encodes to cp1252 and that byte
-sequence decodes as UTF-8 into *different* text, the file is double-encoded.
-Legitimate text does not survive that round trip.
+How it is found: turn the text into Windows-1252 bytes and read those as UTF-8. When
+that works and gives another text, the file was encoded twice. Normal text fails it.
 """
 from __future__ import annotations
 
 import os
 import sys
+
+from paths import ROOT
 
 TEXT_EXTENSIONS = {".md", ".py", ".json", ".yml", ".yaml", ".txt", ".svg", ".plist"}
 REPLACEMENT = "\ufffd"
@@ -56,28 +56,18 @@ def check(path: str, rel: str) -> list:
     return problems
 
 
-def main():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def find_problems():
     problems = []
-    checked = 0
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", "output")]
         for name in sorted(filenames):
-            if os.path.splitext(name)[1].lower() not in TEXT_EXTENSIONS:
-                continue
-            path = os.path.join(dirpath, name)
-            rel = os.path.relpath(path, root)
-            problems.extend(check(path, rel))
-            checked += 1
-    if problems:
-        print("Encoding problems found:\n")
-        for p in problems:
-            print("  " + p)
-        print("\n%d problem(s) in %d file(s) checked." % (len(problems), checked))
-        return 1
-    print("OK: %d text file(s) are clean UTF-8 with LF endings." % checked)
-    return 0
+            if os.path.splitext(name)[1].lower() in TEXT_EXTENSIONS:
+                path = os.path.join(dirpath, name)
+                problems.extend(check(path, os.path.relpath(path, ROOT)))
+    return problems
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    found = find_problems()
+    print("\n".join(found) or "Every text file is clean UTF-8 with LF line endings.")
+    sys.exit(bool(found))

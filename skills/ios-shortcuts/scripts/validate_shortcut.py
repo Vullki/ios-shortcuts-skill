@@ -347,10 +347,10 @@ def check_condition(f, index, ident, params):
     elif code not in CONDITIONS:
         f.warn("W_UNKNOWN_CONDITION", "WFCondition %d is not a comparison this check knows." % code, index, ident)
     elif code in COMPARE_WITH and not any(all(k in params for k in group) for group in COMPARE_WITH[code]):
-        f.error("E_COND_LITERAL", "This If tests whether the input %s, but %s is missing."
+        f.error("E_COND_LITERAL", "This If checks \"%s\", but the value to compare with is missing: %s."
                 % (CONDITIONS[code], " or ".join(" with ".join(group) for group in COMPARE_WITH[code])), index, ident)
     elif code in (4, 5) and not any(k in params for k in COMPARISONS):
-        f.warn("W_COND_NO_VALUE", "This If tests whether the input %s something, but nothing is given to compare with. "
+        f.warn("W_COND_NO_VALUE", "This If checks \"%s\", but nothing is given to compare with. "
                                   "\"Is empty\" is 101 and \"is not empty\" is 100." % CONDITIONS[code], index, ident)
 
 

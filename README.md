@@ -1,195 +1,161 @@
 <div align="center">
 
-<img src="docs/banner.png" alt="iOS Shortcuts Skill — build, lint, debug and ship Apple Shortcuts from any agent, on any OS" width="100%">
+<img src="docs/banner.png" alt="iOS Shortcuts Skill: tell your AI agent what your iPhone should do, and get back a signed shortcut. No Mac needed." width="100%">
 
 # iOS Shortcuts Skill
 
-**Build, lint, debug, and ship Apple Shortcuts from any AI agent — on any OS, including Windows.**
+**Tell your AI agent what your iPhone should do. Get back a signed shortcut, ready to install.**
+
+On Windows, Linux or Mac. Free, and you don't need to own a Mac.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Dependencies: none](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#quick-start)
-[![Lint tests](https://img.shields.io/badge/lint%20tests-49%2F49-blue.svg)](#testing)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-555.svg)](https://agentskills.io)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-777.svg)](https://www.python.org/)
+[![Dependencies: none](https://img.shields.io/badge/dependencies-none-999.svg)](#without-an-agent)
 [![CI](https://github.com/Vullki/ios-shortcuts-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/Vullki/ios-shortcuts-skill/actions/workflows/ci.yml)
-
-*Stop hand-editing plists. Stop shipping shortcuts that silently do nothing.*
 
 </div>
 
 ---
 
-<div align="center">
-  <sub>Built by <a href="https://github.com/Vullki">Vullki</a> · Published as an <a href="https://agentskills.io">Agent Skill</a></sub>
-</div>
+## What it does
 
+You say it in your own words:
 
-Most shortcut generators hand you a `.shortcut` file and wish you luck. This skill does the opposite: it **lints before it ships**, explains *why* a shortcut fails in coded, actionable findings, and is honest about the one step that truly needs a Mac — signing.
+> *"Make a shortcut that tells my wife I'm on my way, and asks me how many minutes I need."*
 
-## Why this skill?
+Your agent builds the shortcut, checks it, gets it signed, and hands it to you in three ways: a link to tap on the
+iPhone, a QR code for the iPhone's camera, and the file itself.
 
-| Problem | What usually happens | What this skill does |
-|---|---|---|
-| Wrong parameter key | Imports fine, field shows empty on device | `E_INPUT_KEY` catches it before shipping |
-| macOS-only action on iPhone | "Works on my Mac, not my phone" mystery | Target-diff: lint `--target ios` vs `--target macos`, the diff *is* the diagnosis |
-| Bad token offset | Variable renders as literal `￼` or empty | Builder computes UTF-16 offsets for you; linter verifies them |
-| ASCII `/` instead of `÷` | Division silently becomes addition | `E_MATH_OP` + safe auto-fix |
-| No Mac available | Tools promise an importable file anyway | User-approved hosted signing; no Mac required on the client |
-| Unclosed If block | Everything after it corrupts | `E_UNCLOSED_GROUP` with the exact group |
+It also helps with shortcuts that already exist. Give it a `.shortcut` file or an iCloud link, and ask it to:
 
-## Highlights
+- **Explain** what the shortcut does, and where it sends things.
+- **Repair** one that fails, does nothing, or shows empty fields.
+- **Change** a text, a step, or the whole idea.
+- **Sign** a file that your iPhone refuses with "Importing unsigned shortcut files is not supported".
 
-- **Zero dependencies** — Python 3 standard library only. No `pip install`, no Node, no Xcode.
-- **Runs anywhere** — Windows, macOS, Linux. Build, lint, and sign on Windows, Linux, and macOS.
-- **Coded lint findings** — stable `E_*` / `W_*` / `I_*` codes with `--json` output for agents and CI.
-- **Target- and OS-aware** — `--target ios|macos|both`, `--min-os 26|27` gating for platform- and version-only actions.
-- **Conservative fixer** — repairs only provably safe issues (math operators, unambiguous token offsets, icon colour), never re-binds variables, and *refuses to write* while design errors remain.
-- **Spec builder** — author shortcuts as readable JSON, never as hand-placed binary plists.
+## Install
 
-## Quick start
+It works with every agent that reads [Agent Skills](https://agentskills.io), such as Claude, Codex, Cursor, GitHub
+Copilot, Gemini CLI and OpenCode. The computer needs Python 3.9 or newer, and nothing else.
+
+**With the GitHub CLI** (2.90 or newer). Change `claude-code` to your own agent:
 
 ```bash
-# 1. Build from a spec (auto-lints; refuses to emit errors)
-py scripts/build_shortcut.py examples/post-clipboard.json -o "Post Clipboard.shortcut"
-
-# 2. Lint for your real target
-py scripts/validate_shortcut.py "Post Clipboard.shortcut" --target ios --min-os 26
-
-# 3. Read it back before shipping
-py scripts/inspect_shortcut.py "Post Clipboard.shortcut"
-
-# 4. Sign after linting, then deliver the signed file
-python scripts/sign_shortcut.py "Post Clipboard.shortcut" -o "Post Clipboard signed.shortcut"
+gh skill install Vullki/ios-shortcuts-skill ios-shortcuts --agent claude-code --scope user
 ```
 
-> On macOS/Linux, replace `py` with `python3`.
-
-See [Signing](#signing) for the hosted upload and privacy details.
-
-## The flagship trick: target-diff debugging
-
-When a shortcut *"works on my Mac but not on my iPhone"*:
+**With Node.js.** It asks which agents you use:
 
 ```bash
-py scripts/validate_shortcut.py broken.shortcut --target macos --min-os 26
-py scripts/validate_shortcut.py broken.shortcut --target ios   --min-os 26
+npx skills add Vullki/ios-shortcuts-skill
 ```
 
-Errors that appear **only in the iOS run** are platform bugs by definition. You don't read 30 actions by hand — the diff points at the culprit. Same trick with `--min-os 26` vs `--min-os 27` for version gating.
+**By hand.** Download
+[ios-shortcuts.zip](https://github.com/Vullki/ios-shortcuts-skill/releases/latest/download/ios-shortcuts.zip) and put
+the folder inside it where your agent looks for skills. Keep the name `ios-shortcuts`.
 
-Full worked example: [docs/demo-walkthrough.md](docs/demo-walkthrough.md) — a deliberately broken shortcut, diagnosed and fixed step by step.
-
-## Tools
-
-| Script | Purpose |
+| Agent | Where |
 |---|---|
-| `scripts/build_shortcut.py` | JSON spec → unsigned `.shortcut` (binary or `--xml`). Auto-lints, refuses errors. `--seed` for reproducible builds. |
-| `scripts/validate_shortcut.py` | Target/OS-aware linter. Coded findings, `--json`, `--fail-on-warning`, stable exit codes. |
-| `scripts/inspect_shortcut.py` | Human-readable numbered action dump; `--json` for the raw plist. |
-| `scripts/fix_shortcut.py` | Provably-safe repairs only. Never re-binds variables; refuses to write while design errors remain. |
-| `scripts/test_lint.py` | 49 checks proving the linter catches every failure mode it claims. |
-| `scripts/check_encoding.py` | Verifies every text file is clean UTF-8 with LF endings — catches double-encoded files that render as mojibake. |
-| `scripts/make_fixture.py` | Regenerates the deliberately broken demo fixture (byte-identical every run). |
-| `scripts/shortcut_lib.py` | Spec engine: token strings, control flow, typed convenience actions. |
+| Claude Code | `~/.claude/skills/` |
+| Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode | `~/.agents/skills/` |
+| Claude app and claude.ai | **Plugins > Add > Upload plugin**, and choose the ZIP. In older versions: **Customize > Skills > + > Upload a skill** |
 
-## Write a spec, not a plist
+On Windows, `~` is your user folder, such as `C:\Users\You`.
 
-```json
-{
-  "name": "Post Clipboard",
-  "actions": [
-    { "do": "getclipboard", "as": "clip" },
-    { "do": "changecase", "input": "{clip}", "case": "lowercase", "as": "lower" },
-    { "do": "if", "group": "g1", "input": "{lower}", "condition": 100 },
-    { "do": "show", "text": "Clipboard: {lower}" },
-    { "do": "endif", "group": "g1" }
-  ]
-}
-```
+In the Claude app and on claude.ai, also allow the website `sign.shortcuty.app` under **Settings > Capabilities >
+Allowed websites** (paid plans). Without it you get the unsigned file and sign it yourself, in the browser of your
+iPhone.
 
-`{name}` placeholders become real `WFTextTokenString` attachments with correct UTF-16 offsets — including the emoji-counts-as-2 trap — computed by the builder. Schema: [`assets/spec.schema.json`](assets/spec.schema.json). Working specs: [`examples/`](examples/).
+Then start a new chat and ask for a shortcut.
 
-## Signing
+## Signing and your privacy
 
-> **Signing on Windows and Linux is powered by [Shortcuty](https://shortcuty.app)**, who also contributed the code for it in [#2](https://github.com/Vullki/ios-shortcuts-skill/pull/2). Thank you!
+An iPhone only opens shortcut files that are signed. A Mac with iCloud can do that by itself. Everywhere else, a web
+service does it:
 
-Use `python scripts/sign_shortcut.py INPUT.shortcut -o OUTPUT.shortcut`.
-The command lints before signing. It uses native signing on macOS and
-the [public Shortcuty Signing API](https://github.com/Shortcuty/Signing-Server-API-Documentation)
-otherwise. macOS can also fall back to Shortcuty if native signing reports an
-Apple Account sign-in error.
+> **Signing on Windows and Linux is powered by [Shortcuty](https://shortcuty.app)**, who also contributed the code for
+> it in [#2](https://github.com/Vullki/ios-shortcuts-skill/pull/2). Thank you!
 
-Hosted signing sends the complete unsigned workflow to Shortcuty. On first use,
-review the file for private data and explicitly accept the upload. The choice
-is saved on the computer. It can be reset by deleting
-`ios-shortcuts-skill/hosted-signing-consent` under the local config directory
-(`%LOCALAPPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` elsewhere).
-On macOS, use `--backend native` to require local signing. Hosted signing
-supports `anyone` only. A successful signature is not a substitute for an
-on-device import and runtime test.
+- **You are asked first, every time.** The skill shows what would be uploaded and points out phone numbers, email
+  addresses, places and keys. One yes counts for one shortcut.
+- **A signed shortcut is public.** Whoever signs it, Apple keeps a copy on iCloud, and anyone with the file or its link
+  can read what is inside. So the skill lets the iPhone ask for private values while installing. Those are never
+  uploaded.
+- **You can choose another way.** Shortcuty is an independent service, free and without an account. You can use a
+  signing server of your own, or sign by hand at [sign.shortcuty.app](https://sign.shortcuty.app).
 
-## Examples
+More about it: [Signing, installing and debugging](skills/ios-shortcuts/references/deployment-and-debugging.md).
 
-| Spec | What it does |
-|---|---|
-| [`assets/example-hello.json`](assets/example-hello.json) | Ask for a name → notification → on-screen greeting |
-| [`assets/example-api-guard.json`](assets/example-api-guard.json) | Fetch an API, branch on its `status` key, alert or show the message |
-| [`examples/post-clipboard.json`](examples/post-clipboard.json) | Lowercase the clipboard, strip a `posted:` marker, send it — with an empty-clipboard guard |
-| [`examples/open-first-url.json`](examples/open-first-url.json) | Open the first URL found in the clipboard |
-| [`examples/broken-post-clipboard.json`](examples/broken-post-clipboard.json) | Deliberately broken twin of Post Clipboard — the debugging demo fixture |
+## Why the shortcuts work
 
-## Repository layout
+A shortcut with one wrong field name still installs, but that step arrives empty and nobody tells you why. So the agent
+doesn't write these files from memory:
 
-```
-.
-├── SKILL.md                  # the agent skill itself (start here if you are an agent)
-├── README.md
-├── assets/                   # spec schema + starter specs
-├── examples/                 # working specs + the broken demo fixture
-├── scripts/                  # builder, linter, inspector, fixer, tests (stdlib only)
-├── references/               # file format, lint rules, deployment & debugging
-├── docs/                     # banner + broken → diagnosed → fixed walkthrough
-└── evals/                    # evaluation prompts for agent behaviour
-```
+- **It looks actions up.** The skill knows 387 actions of the Shortcuts app with their exact fields.
+- **It writes what you can read.** A shortcut starts as a short list, and the builder takes care of Apple's format:
 
-**Using this as an agent skill?** Drop the folder where your agent loads skills from and point it at `SKILL.md`. It follows the [Agent Skills](https://agentskills.io) `SKILL.md` format.
+  ```json
+  {
+    "name": "Hello You",
+    "actions": [
+      { "do": "ask", "prompt": "What's your name?", "as": "name" },
+      { "do": "show", "text": "Nice to meet you, {name} 👋" }
+    ]
+  }
+  ```
 
-## Testing
+- **It checks before it hands anything over.** The checker finds wrong fields, open blocks, values that are never set,
+  actions that only exist on a Mac, and actions that are too new for your iOS. We tuned it on 861 real shortcuts, so
+  that it stays quiet about the good ones.
+
+## Without an agent
+
+The scripts work on their own, in the folder [skills/ios-shortcuts](skills/ios-shortcuts):
 
 ```bash
-py scripts/test_lint.py
-# 49/49 passed
-
-py scripts/check_encoding.py
-# OK: 26 text file(s) are clean UTF-8 with LF endings.
-
-# Rebuild every shipped example and lint it clean
-py scripts/build_shortcut.py assets/example-hello.json -o "output/Hello You.shortcut"
-py scripts/build_shortcut.py examples/post-clipboard.json -o "output/Post Clipboard.shortcut"
-py scripts/validate_shortcut.py "output/Post Clipboard.shortcut" --target ios --min-os 26
+python scripts/build_shortcut.py examples/hello.json
+python scripts/sign_shortcut.py "Hello You.unsigned.shortcut"
 ```
 
-On-device import and signing still need real Apple hardware — see the release checklist in [`references/deployment-and-debugging.md`](references/deployment-and-debugging.md).
+If your computer does not know `python`, write `python3` on Linux and Mac, or `py` on Windows.
 
-## References
+| Script | What it does |
+|---|---|
+| `find_action.py speak text` | Shows the fields of an action, by its name in the app |
+| `build_shortcut.py spec.json` | Turns a spec into a shortcut, and checks it first |
+| `validate_shortcut.py FILE` | Says what is wrong, for iPhone, Mac or an older iOS |
+| `inspect_shortcut.py FILE` | Lists every action, also of signed files and iCloud links |
+| `fix_shortcut.py FILE -o NEW` | Repairs what it can prove, and leaves the rest to you |
+| `sign_shortcut.py FILE` | Signs it, and makes the link and the QR code |
 
-- [`references/file-format.md`](references/file-format.md) — containers, token strings, control flow, the full condition-code table, input keys, platform gating
-- [`references/lint-rules.md`](references/lint-rules.md) — every lint code, typical fixes, known false positives
-- [`references/deployment-and-debugging.md`](references/deployment-and-debugging.md) — signing gate, delivery channels, permissions, symptom → cause → fix table
+**"It works on my Mac but not on my iPhone."** Check the shortcut twice, with `--target macos` and with
+`--target ios`. What appears only in the second list is the reason. The
+[walkthrough](docs/demo-walkthrough.md) shows it on a broken shortcut, from the first look to the repaired version.
 
-## Contributing
+## Test it on your iPhone
 
-Issues and PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). If you add a lint rule, add its test in `scripts/test_lint.py` in the same change.
+The skill brings a shortcut that tests the skill: it runs almost every command on your iPhone, compares each result with
+the right one, and shows a report of 36 checks. Ask your agent to *"build and sign the self-test of the ios-shortcuts
+skill"*, install it, and run it. If a check fails, please send us the report.
+
+## Feedback
+
+Something is wrong, or you miss something? [Tell us here](https://vullki.com/feedback/?tool=ios-shortcuts-skill&v=2.0.0),
+no account needed, or [open an issue](https://github.com/Vullki/ios-shortcuts-skill/issues). To change the skill
+itself, see [CONTRIBUTING.md](CONTRIBUTING.md). What is new: [CHANGELOG.md](CHANGELOG.md).
 
 ## Credits
 
-- **[Shortcuty](https://github.com/Shortcuty)** — the free signing service behind Windows and Linux signing, and the author of `scripts/sign_shortcut.py` and its tests. Shortcuty is an independent service. [API documentation](https://github.com/Shortcuty/Signing-Server-API-Documentation).
+- **[Shortcuty](https://github.com/Shortcuty)**: the free signing service behind Windows and Linux signing, and the
+  author of the first version of `sign_shortcut.py` and its tests. Shortcuty is an independent service.
+  [API documentation](https://github.com/Shortcuty/Signing-Server-API-Documentation).
+- **[Federico Viticci / MacStories](https://github.com/viticci/shortcuts-playground-plugin)**: the collection of actions
+  and icons that our list is built on, under the MIT License.
+  [Notices](skills/ios-shortcuts/THIRD_PARTY_NOTICES.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) · Built by [Vullki](https://vullki.com)
 
-## Project files
-
-- [CHANGELOG.md](CHANGELOG.md) — release history
-- [SECURITY.md](SECURITY.md) — reporting a vulnerability, and how to handle untrusted shortcuts
-- [evals/evals.json](evals/evals.json) — evaluation prompts for agent behaviour
+This project is not affiliated with Apple. iPhone, Mac, Siri and iCloud are trademarks of Apple Inc.

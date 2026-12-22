@@ -1,5 +1,7 @@
 # Build artifacts and local noise — never commit these.
 output/
+*.unsigned.shortcut
+*.qr.png
 *.pyc
 __pycache__/
 .pytest_cache/
