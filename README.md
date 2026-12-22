@@ -92,7 +92,8 @@ More about it: [Signing, installing and debugging](skills/ios-shortcuts/referenc
 A shortcut with one wrong field name still installs, but that step arrives empty and nobody tells you why. So the agent
 doesn't write these files from memory:
 
-- **It looks actions up.** The skill knows 387 actions of the Shortcuts app with their exact fields.
+- **It looks actions up.** The skill knows about 400 actions of the Shortcuts app and of Apple's own apps with their exact
+  fields, and finds them by the words people use.
 - **It writes what you can read.** A shortcut starts as a short list, and the builder takes care of Apple's format:
 
   ```json
@@ -152,7 +153,8 @@ itself, see [CONTRIBUTING.md](CONTRIBUTING.md). What is new: [CHANGELOG.md](CHAN
   [API documentation](https://github.com/Shortcuty/Signing-Server-API-Documentation).
 - **[Federico Viticci / MacStories](https://github.com/viticci/shortcuts-playground-plugin)**: the collection of actions
   and icons that our list is built on, under the MIT License.
-  [Notices](skills/ios-shortcuts/THIRD_PARTY_NOTICES.md).
+- **[shortcutkit](https://github.com/frontboat/shortcutkit)**: Apple's search words for the actions and the forms their
+  fields take, under the MIT License. [Notices](skills/ios-shortcuts/THIRD_PARTY_NOTICES.md) for both.
 
 ## License
 

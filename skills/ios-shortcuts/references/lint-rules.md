@@ -88,9 +88,9 @@ on both.
 |---|---|---|
 | `E_MACOS_ONLY` | The action only exists on the Mac | Take another way, or check with `--target macos` when it is for a Mac |
 | `W_MACOS_ONLY` | The same, but the shortcut looks at the device first | Make sure the iPhone never gets there |
-| `E_OS27_ACTION` | The action needs version 27, and `--min-os` is lower | Take another way |
-| `W_OS27_ACTION` | The action needs version 27 | Tell the person, or give `--min-os` |
-| `W_AI_DEVICE` | The action needs Apple Intelligence | Ask which device they have |
+| `E_NEWER_ACTION` | The action came with a newer version than `--min-os` | Take another way |
+| `W_NEWER_ACTION` | The action needs version 27, the newest one | Tell the person, or give `--min-os` |
+| `W_AI_DEVICE` | The action needs Apple Intelligence, which came with version 26 | Ask which device they have |
 | `I_APP_ACTION` | The action belongs to an app or a part of the system | The app has to be installed. Its fields are not checked |
 
 ## The whole shortcut

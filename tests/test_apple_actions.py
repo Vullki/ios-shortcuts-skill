@@ -12,6 +12,110 @@ import apple_actions
 
 A = "is.workflow.actions."
 
+# What people say, and the action that has to come first when an agent looks it up.
+EVERYDAY = {
+    A + "dnd.set": ("do not disturb", "dnd", "focus mode"),
+    A + "appearance": ("dark mode",),
+    A + "flashlight": ("turn on the flashlight", "torch"),
+    "com.apple.mobilephone.call": ("call my mom", "phone someone"),
+    "com.apple.facetime.facetime": ("facetime", "video call"),
+    "com.apple.mobiletimer-framework.MobileTimerIntents.MTCreateAlarmIntent": ("set an alarm", "wake me up"),
+    "com.apple.mobilenotes.SharingExtension": ("make a note", "create note"),
+    "com.apple.ShortcutsActions.SetSilentModeAction": ("silent mode", "mute"),
+    "com.apple.clock.StartStopwatchIntent": ("stopwatch",),
+    "com.apple.reminders.TTRCreateListAppIntent": ("new reminders list",),
+    A + "getitemfromlist": ("last item",),
+    A + "sendmessage": ("send a whatsapp message", "text my wife", "sms", "imessage"),
+    A + "getdirections": ("directions home", "navigate"),
+    A + "playmusic": ("play music", "play a song"),
+    A + "pausemusic": ("pause music",),
+    A + "skipforward": ("next song",),
+    A + "getcurrentsong": ("song name",),
+    A + "addtoplaylist": ("add song to playlist",),
+    A + "timer.start": ("start a timer", "countdown"),
+    A + "text.combine": ("join text",),
+    A + "text.split": ("split text",),
+    A + "text.translate": ("translate",),
+    A + "generatebarcode": ("qr code", "make qr code"),
+    A + "scanbarcode": ("scan qr code",),
+    A + "number.random": ("random number",),
+    A + "addnewevent": ("add to calendar", "new appointment"),
+    A + "addnewreminder": ("remind me", "add a todo"),
+    A + "getbatterylevel": ("battery level",),
+    A + "weather.currentconditions": ("weather",),
+    A + "weather.forecast": ("weather tomorrow", "will it rain"),
+    A + "setvolume": ("volume",),
+    A + "setbrightness": ("brightness",),
+    A + "wallpaper.set": ("change wallpaper",),
+    A + "takescreenshot": ("take a screenshot",),
+    A + "wifi.set": ("wifi off", "turn off wi-fi"),
+    A + "bluetooth.set": ("bluetooth",),
+    A + "cellulardata.set": ("mobile data",),
+    A + "personalhotspot.set": ("hotspot",),
+    A + "airplanemode.set": ("airplane mode",),
+    A + "lowpowermode.set": ("low power mode",),
+    A + "vibrate": ("vibrate",),
+    A + "speaktext": ("read aloud", "speak"),
+    A + "dictatetext": ("dictate",),
+    A + "openapp": ("open an app", "launch app"),
+    A + "sendemail": ("send an email",),
+    A + "takephoto": ("take a photo", "take a picture"),
+    A + "getlastphoto": ("latest photo",),
+    A + "filter.photos": ("find photos",),
+    A + "deletephotos": ("delete photos",),
+    A + "savetocameraroll": ("save photo",),
+    A + "getcurrentlocation": ("current location", "gps"),
+    A + "searchlocalbusinesses": ("restaurant nearby",),
+    A + "gettraveltime": ("travel time",),
+    A + "recordaudio": ("record audio", "record my voice"),
+    A + "airdropdocument": ("airdrop",),
+    A + "makepdf": ("make pdf",),
+    A + "makezip": ("zip files",),
+    A + "unzip": ("unzip",),
+    A + "file.rename": ("rename file",),
+    A + "documentpicker.save": ("save file",),
+    A + "share": ("share",),
+    A + "lockscreen": ("lock screen",),
+    A + "returntohomescreen": ("go to home screen",),
+    A + "filter.health.quantity": ("steps",),
+    A + "health.quantity.log": ("log water",),
+    A + "ask": ("ask for input", "ask a question"),
+    A + "notification": ("show notification",),
+    A + "alert": ("popup",),
+    A + "delay": ("wait", "sleep 5 seconds"),
+    A + "exit": ("stop shortcut",),
+    A + "runworkflow": ("run another shortcut",),
+    A + "downloadurl": ("api request", "http post", "fetch url"),
+    A + "detect.dictionary": ("parse json",),
+    A + "setclipboard": ("copy to clipboard",),
+    A + "getclipboard": ("paste",),
+    A + "count": ("word count",),
+    A + "choosefromlist": ("choose from a list",),
+    A + "choosefrommenu": ("menu",),
+    A + "date": ("current date", "today"),
+    A + "format.date": ("format date",),
+    A + "measurement.convert": ("convert units",),
+    A + "calculateexpression": ("convert currency",),
+    A + "extracttextfromimage": ("ocr", "text from image"),
+    A + "image.resize": ("resize a picture",),
+    A + "image.convert": ("compress photo",),
+    A + "image.crop": ("crop",),
+    A + "image.rotate": ("rotate image",),
+    A + "image.removebackground": ("remove background",),
+    A + "askllm": ("chatgpt", "ai"),
+    "com.apple.WritingTools.WritingToolsAppIntentsExtension.SummarizeTextIntent": ("summarize",),
+    A + "shazamMedia": ("shazam",),
+    A + "repeat.count": ("loop",),
+    A + "repeat.each": ("for each",),
+    A + "conditional": ("if",),
+    A + "properties.contacts": ("get phone number of contact",),
+    A + "filter.contacts": ("find contact",),
+    A + "homeaccessory": ("home lights", "scene"),
+    A + "statistics": ("add up numbers", "average"),
+    A + "round": ("round",),
+    A + "math": ("calculate", "percentage"),
+}
+
 
 def find_action(*words):
     done = subprocess.run([sys.executable, os.path.join(SCRIPTS, "find_action.py"), *words],
@@ -31,6 +135,19 @@ class Catalogue(unittest.TestCase):
         for ident, action in apple_actions.ACTIONS.items():
             for key, (label, kind) in action["fields"].items():
                 self.assertTrue(isinstance(kind, list) or kind in apple_actions.TAKES, (ident, key, kind))
+
+    def test_every_hint_belongs_to_a_field(self):
+        hinted = [(ident, key) for ident, action in apple_actions.ACTIONS.items() for key in action.get("hints", {})]
+        self.assertTrue(hinted)
+        for ident, key in hinted:
+            self.assertIn(key, apple_actions.ACTIONS[ident]["fields"], ident)
+
+    def test_actions_of_apple_apps_name_the_app_and_its_intent(self):
+        named = {ident: action["intent"] for ident, action in apple_actions.ACTIONS.items() if "intent" in action}
+        self.assertIn("com.apple.mobilenotes.SharingExtension", named)
+        for ident, intent in named.items():
+            self.assertEqual(len(intent), 3, ident)
+            self.assertTrue(intent[0].startswith("com.apple.") and all(intent), ident)
 
     def test_required_fields_are_real_fields(self):
         for ident, action in apple_actions.ACTIONS.items():
@@ -77,6 +194,19 @@ class Search(unittest.TestCase):
         self.assertIn(A + "setclipboard", apple_actions.search("clipboard"))
         self.assertIn(A + "getclipboard", apple_actions.search("clipboard"))
 
+    def test_finds_an_action_by_what_people_call_it(self):
+        found = {words: self.first(words) for action in EVERYDAY for words in EVERYDAY[action]}
+        self.assertEqual(found, {words: action for action in EVERYDAY for words in EVERYDAY[action]})
+
+    def test_small_words_and_plurals_make_no_difference(self):
+        self.assertEqual(apple_actions.search("crop the images"), apple_actions.search("crop image"))
+        self.assertEqual(self.first("the"), self.first("the"))  # small words alone still look something up
+
+    def test_the_iphone_comes_before_the_mac_and_other_apps(self):
+        self.assertEqual(self.first("create note"), "com.apple.mobilenotes.SharingExtension")
+        self.assertEqual(self.first("evernote"), A + "evernote.append")
+        self.assertEqual(self.first("run applescript"), A + "runapplescript")
+
     def test_older_actions_stay_out_of_the_way(self):
         self.assertNotIn(A + "runscene", apple_actions.search("scene"))
 
@@ -98,6 +228,23 @@ class Command(unittest.TestCase):
 
     def test_says_when_an_action_needs_ios_27(self):
         self.assertIn("iOS 27", find_action("additemtolist")[1])
+
+    def test_says_when_an_action_needs_another_app(self):
+        self.assertIn("needs Trello", find_action("trello.get")[1])
+        self.assertEqual(self.first_line("add todoist item").count("todoist"), 0)  # Apple no longer offers this one
+
+    def first_line(self, words):
+        return find_action(*words.split())[1].splitlines()[0].lower()
+
+    def test_says_how_to_fill_a_field_that_the_app_fills_from_a_picker(self):
+        self.assertRegex(find_action("addnewreminder")[1], r"WFCalendarDescriptor.*name of the list")
+        self.assertRegex(find_action("get.playlist")[1], r"WFPlaylistName.*name of the playlist")
+        self.assertRegex(find_action("dnd.set")[1], r"FocusModes.*leave it out.*Do Not Disturb")
+
+    def test_shows_the_fields_of_append_to_note_that_shortcuts_really_use(self):
+        out = find_action("appendnote")[1].split("\n\n")[0]
+        self.assertRegex(out, r"WFNote.*\{name\}")
+        self.assertRegex(out, r"WFInput.*text")
 
     def test_unknown_words_exit_1_with_a_next_step(self):
         code, out = find_action("zzqqxx")

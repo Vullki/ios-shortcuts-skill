@@ -393,7 +393,7 @@ class StopsBeforeUploading(SigningCase):
         new["WFWorkflowActions"][0]["WFWorkflowActionIdentifier"] = OS27_ACTION
         self.write(new)
         self.approval()
-        self.stopped("--min-os", "26", words=["E_OS27_ACTION"])
+        self.stopped("--min-os", "26", words=["E_NEWER_ACTION"])
 
     def test_file_is_already_signed(self):
         self.source.write_bytes(signed_copy(workflow()))

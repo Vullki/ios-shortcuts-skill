@@ -182,6 +182,37 @@ class Fields(BuildCase):
         self.assertEqual(amount({"amount": "{input}", "unit": "days"})["Value"]["Magnitude"], INPUT)
         self.assertRefused('"amount".*"unit"', raw("adjustdate", WFDate="{input}", WFDuration=5))
 
+    def test_units_in_words(self):
+        self.assertEqual(self.last(raw("adjustdate", WFDuration={"amount": 5, "unit": "minutes"}))["WFDuration"]["Value"]["Unit"], "min")
+        self.assertEqual(self.last(raw("adjustdate", WFDuration={"amount": 1, "unit": "second"}))["WFDuration"]["Value"]["Unit"], "sec")
+        self.assertEqual(self.last(raw("adjustdate", WFDuration={"amount": 1, "unit": "day"}))["WFDuration"]["Value"]["Unit"], "days")
+        made = self.last(raw("measurement.create", WFMeasurementUnitType="Duration", WFMeasurementUnit={"amount": 90, "unit": "seconds"}))
+        self.assertEqual(made["WFMeasurementUnit"]["Value"]["Unit"], "s")  # a measurement writes seconds in another way than a date does
+
+    def test_the_unit_to_convert_to(self):
+        def unit(**parameters):
+            return self.last(CLIP, raw("measurement.convert", WFInput="{clip}", **parameters))
+        self.assertEqual(unit(WFMeasurementUnit="km")["WFMeasurementUnit"], {"WFNSUnitSymbol": "km", "WFNSUnitType": "Length"})
+        warm = unit(WFMeasurementUnitType="Temperature", WFMeasurementUnit="°F")
+        self.assertEqual(warm["WFMeasurementUnit"], {"WFNSUnitSymbol": "°F", "WFNSUnitType": "Temperature"})
+        for written, symbol, kind in (("miles", "mi", "Length"), ("celsius", "°C", "Temperature"), ("Pounds", "lb", "Mass"), ("mph", "mph", "Speed")):
+            made = unit(WFMeasurementUnit=written)
+            self.assertEqual(made["WFMeasurementUnit"], {"WFNSUnitSymbol": symbol, "WFNSUnitType": kind})
+            self.assertEqual(made["WFMeasurementUnitType"], kind)  # without it the app takes Length
+        self.assertEqual(unit(WFMeasurementUnit="{clip}")["WFMeasurementUnit"]["WFSerializationType"], "WFTextTokenAttachment")
+
+    def test_a_unit_that_cannot_be_right(self):
+        clip = dict(WFInput="{clip}")
+        self.assertRefused('"cubits" is not a unit', CLIP, raw("measurement.convert", WFMeasurementUnit="cubits", **clip))
+        self.assertRefused("km.*Length.*not.*Mass", CLIP, raw("measurement.convert", WFMeasurementUnitType="Mass", WFMeasurementUnit="km", **clip))
+
+    def test_a_converted_measurement_passes_the_check(self):
+        self.assertClean({"do": "ask", "prompt": "Miles?", "inputType": "Number", "as": "miles"},
+                         {"do": "raw", "identifier": A + "measurement.create", "as": "distance",
+                          "parameters": {"WFMeasurementUnitType": "Length", "WFMeasurementUnit": {"amount": "{miles}", "unit": "miles"}}},
+                         {"do": "raw", "identifier": A + "measurement.convert", "as": "result",
+                          "parameters": {"WFInput": "{distance}", "WFMeasurementUnit": "km"}}, {"do": "show", "text": "{result}"})
+
     def test_recipients(self):
         def to(value):
             return self.last(raw("sendmessage", WFSendMessageActionRecipients=value))["WFSendMessageActionRecipients"]
@@ -221,6 +252,30 @@ class Fields(BuildCase):
     def test_another_shortcut_by_name(self):
         fields = self.last(raw("runworkflow", WFWorkflow="Log Water"))
         self.assertEqual((fields["WFWorkflow"], fields["WFWorkflowName"]), ({"workflowName": "Log Water", "isSelf": False}, "Log Water"))
+
+    def test_a_list_or_playlist_by_name(self):
+        for parameters in ({"WFCalendarItemTitle": "Milk", "WFCalendarDescriptor": "Groceries"},):
+            self.assertEqual(self.last(raw("addnewreminder", **parameters))["WFCalendarDescriptor"], "Groceries")
+        clip, new = self.actions(CLIP, raw("addnewreminder", WFCalendarItemTitle="Milk", WFCalendarDescriptor="{clip}"))
+        self.assertEqual(new[1]["WFCalendarDescriptor"], att(self.output(clip, "clip")))
+        self.assertClean(raw("addnewreminder", WFCalendarItemTitle="Milk", WFCalendarDescriptor="Groceries"), SHOW)
+
+    def test_an_action_of_an_apple_app_says_which_intent_it_is(self):
+        note = {"do": "raw", "identifier": "com.apple.mobilenotes.SharingExtension", "parameters": {"WFCreateNoteInput": "Hi"}}
+        made = self.plist(note)["WFWorkflowActions"][0]["WFWorkflowActionParameters"]
+        self.assertEqual(made["AppIntentDescriptor"], {"TeamIdentifier": "0000000000", "BundleIdentifier": "com.apple.mobilenotes",
+                                                       "Name": "Notes", "AppIntentIdentifier": "CreateNoteLinkAction"})
+        note["parameters"]["AppIntentDescriptor"] = {"Name": "Mine"}
+        made = self.plist(note)["WFWorkflowActions"][0]["WFWorkflowActionParameters"]
+        self.assertEqual(made["AppIntentDescriptor"], {"Name": "Mine"})
+        call = {"do": "raw", "identifier": "com.apple.mobilephone.call", "parameters": {"WFCallContact": "+15555550100"}}
+        self.assertNotIn("AppIntentDescriptor", self.plist(call)["WFWorkflowActions"][0]["WFWorkflowActionParameters"])
+
+    def test_a_field_with_a_picker_takes_text_or_one_variable(self):
+        clip, new = self.actions(CLIP, raw("askllm", WFLLMPrompt="Hi", WFLLMModel="{clip}"))
+        self.assertEqual(new[1]["WFLLMModel"], att(self.output(clip, "clip")))
+        self.assertRefused("one variable alone", CLIP, raw("addnewreminder", WFCalendarItemTitle="Milk", WFCalendarDescriptor="My {clip} list"))
+        self.assertRefused("one variable alone", CLIP, raw("getdirections", WFDestination="{clip}", WFGetDirectionsActionMode="by {clip}"))
 
     def test_choices(self):
         self.assertEqual(self.last(raw("text.changecase", text="{input}", WFCaseType="UPPERCASE"))["WFCaseType"], "UPPERCASE")

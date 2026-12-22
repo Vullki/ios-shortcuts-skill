@@ -37,6 +37,8 @@ NAME_IN_BRACES_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 # Fields any action may carry.
 COMMON_FIELDS = {"UUID", "CustomOutputName", "GroupingIdentifier", "WFControlFlowMode", "ShowWhenRun", "AppIntentDescriptor"}
+NEWEST_OS = 27  # an action that needs this version gets a warning; for older ones, --min-os says what counts
+
 # People empty a variable by setting it without an input.
 MAY_LACK_INPUT = {A + "setvariable", A + "appendvariable"}
 # An older field that does the job of a required one.
@@ -55,9 +57,11 @@ HOLDS = {
     "contacts": {"contacts", "a variable"},
     "place": {"an object", "a variable", "text of one variable"},
     "shortcut": {"an object", "a variable"}, "app": {"an object", "a variable", "a list"},
+    "unit": {"an object", "a variable"}, "plain text": {"text"},
+    "choice": {"text", "a variable", "an object", "a number", "true or false"},
 }
 # Apple's code drops any other shape from these kinds of field, so the field arrives empty.
-STRICT = {"variable", "bare number", "switch", "dictionary", "contacts"}
+STRICT = {"variable", "bare number", "switch", "dictionary", "contacts", "unit", "plain text", "choice"}
 STRICT_PAIRS = {("text", "a variable"), ("number", "text with variables"), ("number or text", "text with variables")}
 REMEDY = {
     "text": "Write text that contains the variable (WFTextTokenString).",
@@ -69,6 +73,9 @@ REMEDY = {
     "switch": "Write true or false without quotes.",
     "dictionary": "Write it as a WFDictionaryFieldValue.",
     "contacts": "Write it as a WFContactFieldValue.",
+    "unit": 'Write it as {"WFNSUnitSymbol": "km", "WFNSUnitType": "Length"}.',
+    "choice": "Write plain text, or only a variable (WFTextTokenAttachment).",
+    "plain text": "This field cannot hold variables.",
 }
 
 # Condition codes that need something to compare with -> the fields that can hold it (any one group is enough).
@@ -257,15 +264,14 @@ def check_platform(f, index, ident, target, min_os, checks_device):
             f.warn("W_MACOS_ONLY", "This action only works on a Mac. Make sure the device check keeps the iPhone away from it.", index, ident)
         else:
             f.error("E_MACOS_ONLY", "This action only works on a Mac; on iPhone and iPad the shortcut stops here.", index, ident)
-    if action.get("os") and (min_os is None or min_os < action["os"]):
-        needs = "This action needs iOS, iPadOS or macOS %d or later." % action["os"]
-        if min_os is None:
-            f.warn("W_OS27_ACTION", needs, index, ident)
-        else:
-            f.error("E_OS27_ACTION", "%s The shortcut has to run on version %d." % (needs, min_os), index, ident)
+    needs = "This action needs iOS, iPadOS or macOS %s or later." % action.get("os")
+    if min_os is None and action.get("os") == NEWEST_OS:  # older versions of the system are rare enough by now
+        f.warn("W_NEWER_ACTION", needs, index, ident)
+    elif min_os is not None and min_os < action.get("os", 0):
+        f.error("E_NEWER_ACTION", "%s The shortcut has to run on version %d." % (needs, min_os), index, ident)
     if action.get("ai"):
-        f.warn("W_AI_DEVICE", "This action needs Apple Intelligence turned on: iPhone 15 Pro or later, or an iPad or Mac with M1 or later.",
-               index, ident)
+        f.warn("W_AI_DEVICE", "This action needs Apple Intelligence turned on: version %d or later, on an iPhone 15 Pro or later, or an "
+                              "iPad or Mac with M1 or later." % action["os"], index, ident)
 
 
 def check_fields(f, index, ident, params):
@@ -322,7 +328,8 @@ def check_choice(f, index, ident, key, value, choices):
 
 def check_shape(f, index, ident, key, found, kind):
     takes = {"bare number": "a number", "number": "a number", "number or text": "a number", "variable": "a variable",
-             "text or variable": "text", "switch": "true or false", "quantity": "an amount"}.get(kind, kind)
+             "text or variable": "text", "switch": "true or false", "quantity": "an amount", "unit": "a unit",
+             "choice": "plain text or a variable"}.get(kind, kind)
     if kind in STRICT or (kind, found) in STRICT_PAIRS:
         f.error("E_FIELD_SHAPE", "%r holds %s but takes %s, so it is empty on the device. %s" % (key, found, takes, REMEDY[kind]),
                 index, ident)

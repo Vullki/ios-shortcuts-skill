@@ -283,6 +283,6 @@ into a `raw` action.
 - Measured on 861 shortcuts that people exported or shared, and on files signed by Apple's tool and by Shortcuty,
   December 2026.
 - The actions and their fields: Apple's Shortcuts databases of iOS 27 and macOS 27, published by Federico Viticci
-  (MacStories); see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+  (MacStories) and by shortcutkit; see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 - [WhatsApp's links](https://faq.whatsapp.com/5913398998672934) and
   [Apple's map links](https://developer.apple.com/documentation/mapkit/unified-map-urls).

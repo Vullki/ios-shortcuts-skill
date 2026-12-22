@@ -14,7 +14,7 @@ import re
 import uuid
 from xml.parsers.expat import ExpatError
 
-from apple_actions import CONDITIONS, PREFIX as A, condition_code, field_kind
+from apple_actions import ACTIONS, CONDITIONS, PREFIX as A, condition_code, field_kind
 from icloud import LinkError, read_link
 from signed_file import MAGIC as SIGNED_MAGIC, SignedFileError, read_signed_plist
 
@@ -193,6 +193,33 @@ MENU_PROPERTIES = {"reminders": ("List", "Priority"), "calendarevents": ("Calend
 NO_UNIT = ("reminders", "calendarevents", "music", "health.quantity")  # the other Find actions write "Unit": 4 with every value
 UNITS = {"seconds": 128, "minutes": 64, "hours": 32, "days": 16, "weeks": 8192, "months": 8, "years": 4}
 
+# Units of measurement: the symbols the app writes, and the words people use for them.
+SYMBOLS = {
+    "Length": "Mm km hm dam m dm cm mm µm nm pm in ft yd mi smi ly NM ftm fur ua pc", "Mass": "kg g dg cg mg µg ng pg oz lb st t ton ct slug",
+    "Temperature": "°C °F K", "Duration": "hr min s ms µs ns ps", "Speed": "m/s km/h mph kn",
+    "Area": "Mm² km² m² cm² mm² µm² nm² in² ft² yd² mi² ac a ha", "Volume": "ML kL L dL cL mL km³ m³ dm³ cm³ mm³ in³ ft³ yd³ mi³ af bu tsp tbsp cup pt qt gal",
+    "Energy": "kJ J kCal cal kWh", "Power": "TW GW MW kW W mW hp", "Pressure": "N/m² GPa MPa kPa hPa inHg bar mbar mmHg psi",
+}
+SPOKEN = {
+    "km": "kilometer kilometre", "m": "meter metre", "cm": "centimeter centimetre", "mm": "millimeter millimetre", "mi": "mile", "yd": "yard",
+    "ft": "foot feet", "in": "inch inches", "kg": "kilogram kilo", "g": "gram", "mg": "milligram", "lb": "pound lbs", "oz": "ounce", "st": "stone",
+    "°C": "celsius centigrade °c c", "°F": "fahrenheit °f f", "K": "kelvin", "L": "liter litre l", "mL": "milliliter millilitre ml", "gal": "gallon",
+    "pt": "pint", "km/h": "kmh kph", "kn": "knot", "ac": "acre", "ha": "hectare", "kcal": "calorie kilocalorie",
+    "hr": "hour h", "min": "minute", "sec": "second", "days": "day", "weeks": "week", "months": "month", "years": "year",
+}
+SPOKEN_AS = {word: symbol for symbol, words in SPOKEN.items() for word in words.split()}
+WRITTEN = set(SPOKEN).union(*(symbols.split() for symbols in SYMBOLS.values()))
+
+
+def unit_symbol(written):
+    """A unit the way the app writes it: "miles" becomes "mi". What it does not know stays as it is."""
+    word = str(written).strip()
+    if word not in WRITTEN:
+        for form in (word.lower(), re.sub("s$", "", word.lower())):
+            if form in SPOKEN_AS or form in WRITTEN:
+                return SPOKEN_AS.get(form, form)
+    return word
+
 
 class ShortcutBuilder:
     """Collects actions and writes them as a shortcut."""
@@ -218,7 +245,10 @@ class ShortcutBuilder:
         params = {"UUID": uuid_value or new_uuid()}
         if as_name:
             params["CustomOutputName"] = as_name
-        for key, value in (parameters or {}).items():
+        parameters = dict(parameters or {})
+        if identifier.startswith(A + "measurement."):
+            self._measure(parameters)
+        for key, value in parameters.items():
             if value is None:
                 continue
             try:
@@ -227,6 +257,10 @@ class ShortcutBuilder:
                 raise SpecError("%s: %s" % (key, exc)) from None
         if isinstance(params.get("WFWorkflow"), dict) and "workflowName" in params["WFWorkflow"]:
             params.setdefault("WFWorkflowName", params["WFWorkflow"]["workflowName"])  # the app writes this name twice
+        if "intent" in ACTIONS.get(identifier, {}):  # an action of an app says which of the app's intents it runs
+            bundle, app, intent = ACTIONS[identifier]["intent"]
+            params.setdefault("AppIntentDescriptor", {"TeamIdentifier": "0000000000", "BundleIdentifier": bundle, "Name": app,
+                                                      "AppIntentIdentifier": intent})
         self.actions.append({"WFWorkflowActionIdentifier": identifier, "WFWorkflowActionParameters": params})
         if identifier in (A + "setvariable", A + "appendvariable") and "WFVariableName" in params:
             self.refs[params["WFVariableName"]] = variable_ref(params["WFVariableName"])
@@ -247,13 +281,17 @@ class ShortcutBuilder:
             return value
         if kind == "filter":
             return self._filter(identifier.split(".filter.")[-1], value)
+        if kind == "quantity":
+            return self._amount(value, identifier)
         write = {
             "variable": self._input, "if input": self._if_input, "number": self._number, "bare number": self._number,
             "number or text": self._number, "switch": self._switch, "dictionary": self._dictionary, "list": self._list,
-            "quantity": self._amount, "contacts": self._recipients, "condition code": self._condition, "shortcut": self._shortcut,
+            "contacts": self._recipients, "condition code": self._condition, "shortcut": self._shortcut,
         }.get(kind if isinstance(kind, str) else None)
         if write:
             return write(value)
+        if kind == "choice" or isinstance(kind, list):
+            return self._choice(value)
         return kind and self._variable(value) or self._nested(value)
 
     def _named(self, name):
@@ -354,6 +392,31 @@ class ShortcutBuilder:
             raise SpecError('"%s" is not a comparison. Choose one of: %s.' % (value, ", ".join(CONDITIONS.values())))
         return code
 
+    def _choice(self, value):
+        """What the app fills from a picker: plain text or one variable. A text with a variable inside is dropped."""
+        if self._variable(value):
+            return self._variable(value)
+        if isinstance(value, str) and self._text(value) != value:
+            raise SpecError('takes plain text, or one variable alone. Put "%s" in a Text action first, then use its output here.' % value)
+        return self._nested(value)
+
+    def _measure(self, parameters):
+        """Bring the unit of a Measurement or Convert Measurement into the shape of the app, with the type that belongs to it."""
+        value, chosen = parameters.get("WFMeasurementUnit"), parameters.get("WFMeasurementUnitType")
+        written = value.get("unit") if isinstance(value, dict) else value if isinstance(value, str) and not self._variable(value) else None
+        if not isinstance(written, str):
+            return
+        symbol = unit_symbol(written) if chosen is None or chosen in SYMBOLS else written
+        symbol = {"sec": "s", "kcal": "kCal"}.get(symbol, symbol)
+        fits = [kind for kind, symbols in SYMBOLS.items() if symbol in symbols.split()]
+        if not fits and (chosen is None or chosen in SYMBOLS and symbol.isalpha() and len(symbol) > 3):
+            raise SpecError('WFMeasurementUnit: "%s" is not a unit this skill knows. Write its symbol, such as km, mi, kg, lb, °C or °F, and '
+                            'its WFMeasurementUnitType.' % written)
+        if chosen is not None and fits and chosen in SYMBOLS and chosen not in fits:
+            raise SpecError("WFMeasurementUnit: %s is a unit of %s, not of %s." % (symbol, fits[0], chosen))
+        kind = parameters["WFMeasurementUnitType"] = chosen or fits[0]
+        parameters["WFMeasurementUnit"] = {**value, "unit": symbol} if isinstance(value, dict) else {"WFNSUnitSymbol": symbol, "WFNSUnitType": kind}
+
     def _dictionary(self, value):
         if not isinstance(value, dict):
             raise SpecError('takes a JSON object such as {"key": "value"}.')
@@ -383,11 +446,15 @@ class ShortcutBuilder:
             raise SpecError('takes a JSON list such as ["one", "two"].')
         return self._items([str(each) if is_number(each) else each for each in value])
 
-    def _amount(self, value):
+    def _amount(self, value, identifier):
         if not isinstance(value, dict) or set(value) != {"amount", "unit"}:
             raise SpecError('takes an amount with its unit, such as {"amount": 5, "unit": "min"}.')
-        number = self._number(value["amount"])
-        return {"Value": {"Magnitude": number["Value"] if isinstance(number, dict) else str(number), "Unit": value["unit"]},
+        number, unit = self._number(value["amount"]), unit_symbol(value["unit"])
+        if identifier == A + "health.quantity.log":  # Health has its own symbols
+            unit = {"°C": "degC", "°F": "degF", "sec": "s"}.get(unit, unit)
+        elif not identifier.startswith(A + "measurement."):
+            unit = {"s": "sec"}.get(unit, unit)
+        return {"Value": {"Magnitude": number["Value"] if isinstance(number, dict) else str(number), "Unit": unit},
                 "WFSerializationType": "WFQuantityFieldValue"}
 
     def _recipients(self, value):

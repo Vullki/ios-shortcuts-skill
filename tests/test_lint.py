@@ -204,9 +204,24 @@ class Actions(LintCase):
 
     def test_an_ios_27_action(self):
         store = act("setstoredcontent", UUID=U2, WFInput=tok(PH, {"{0, 1}": ref()}), WFStoredContentKey="last")
-        self.assertCaught("W_OS27_ACTION", TEXT, store, severity="warning")
-        self.assertCaught("E_OS27_ACTION", TEXT, store, min_os=26)
+        self.assertCaught("W_NEWER_ACTION", TEXT, store, severity="warning")
+        self.assertCaught("E_NEWER_ACTION", TEXT, store, min_os=26)
         self.assertFine(TEXT, store, min_os=27)
+
+    def test_actions_that_most_devices_have_by_now(self):
+        silent = act("com.apple.ShortcutsActions.SetSilentModeAction", operation="turn", state=True)
+        self.assertFine(silent, code="W_NEWER_ACTION")
+        self.assertFine(silent, code="E_NEWER_ACTION", min_os=17)
+        self.assertCaught("E_NEWER_ACTION", silent, min_os=16)
+
+    def test_a_unit_as_plain_text(self):
+        self.assertCaught("E_FIELD_SHAPE", TEXT, act("measurement.convert", WFInput=att(), WFMeasurementUnit="km"))
+        self.assertFine(TEXT, act("measurement.convert", WFInput=att(), WFMeasurementUnit={"WFNSUnitSymbol": "km", "WFNSUnitType": "Length"}),
+                        code="E_FIELD_SHAPE")
+
+    def test_a_picker_field_with_a_variable_inside_a_text(self):
+        reminder = act("addnewreminder", WFCalendarItemTitle="Milk", WFCalendarDescriptor=tok("My " + PH, {"{3, 1}": ref()}))
+        self.assertCaught("E_FIELD_SHAPE", TEXT, reminder)
 
     def test_an_apple_intelligence_action(self):
         self.assertCaught("W_AI_DEVICE", act("askllm", UUID=U1, WFLLMPrompt="hi"), SHOW, severity="warning")

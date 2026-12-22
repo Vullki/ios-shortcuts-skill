@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import os
 import re
 
@@ -35,7 +36,8 @@ TAKES = {
     "quantity": 'an amount with its unit: {"amount": 5, "unit": "min"}',
     "place": 'a variable that holds a location: "{name}"',
     "app": 'the app: {"BundleIdentifier": "com.apple.mobilesafari", "Name": "Safari", "TeamIdentifier": "0000000000"}',
-    "choice": "one of the choices the app shows, as text",
+    "choice": 'one of the choices the app shows, as text, or a variable "{name}"',
+    "unit": 'the unit, such as "km", "mi", "kg", "lb", "°C" or "°F", or a variable "{name}"',
     "if input": 'a variable: "{name}"',
     "filter": 'conditions that all have to be true: [["Is Completed", "is", false], ["Due Date", "is today"]]. '
               'The properties: references/file-format.md, "Find actions"',
@@ -91,23 +93,45 @@ def closest(identifier):
     return known[match[0]] if match else None
 
 
-def search(words, limit=12):
-    """Identifiers of the actions that fit some words, best first."""
-    exact = _spellings().get(_squash(words.replace(PREFIX, "")))
-    wanted = [w for w in re.split(r"[^a-z0-9]+", words.lower().replace(PREFIX, "")) if w]
-    scored = []
+SMALL_WORDS = set("a an and any at do for from i in into is it me my not of off on or please some that the this to up with".split())
+
+
+def _words(text):
+    """The words of a text without small words and plural endings. Small words alone stay."""
+    words = [w[:-1] if len(w) > 3 and w[-1] == "s" and w[-2] != "s" and w != "news" else w
+             for w in re.findall(r"[a-z0-9]+", text.lower())]
+    return [w for w in words if w not in SMALL_WORDS] or words
+
+
+def search(query, limit=12):
+    """Identifiers of the actions that fit some words, best first: by name, identifier, what people call it, and fields.
+    A word that few actions have counts more. Actions of the Mac and of services count less than those of every iPhone."""
+    query = query.replace(PREFIX, "")
+    wanted, whole = _words(query), "".join(_words(query))
+    found, seen = {}, dict.fromkeys(wanted, 0)
     for identifier, action in ACTIONS.items():
         if action.get("old"):
             continue
-        name, short = action["name"].lower(), identifier.replace(PREFIX, "").lower()
-        fields = _squash(" ".join(label for label, _ in action["fields"].values()))
-        score = hits = 0
-        for word in wanted:
-            points = (4 if word in re.split(r"[^a-z0-9]+", name) else 3 if word in _squash(name)
-                      else 2 if word in _squash(short) else 1 if word in fields else 0)
-            score, hits = score + points, hits + (points > 0)
-        if identifier == exact:
-            scored.append((-1000, 0, identifier))
-        elif hits:
-            scored.append((-hits * 10 - score, len(name), identifier))
-    return [identifier for _, _, identifier in sorted(scored)[:limit]]
+        name, called = _words(action["name"]), action.get("words", "").split(", ")
+        short, joined = _squash(identifier.replace(PREFIX, "")), "".join(name)
+        others = {word for phrase in called for word in _words(phrase)}
+        labels = {word for label, _ in action["fields"].values() for word in _words(label)}
+        places = {word: 4 + (word in others) / 2 if word in name else 3 if word in others else 2.5 if word in joined and len(word) > 2
+                  else 2 if word in short and len(word) > 2 else 1 if word in labels else 0 for word in seen}
+        for word in seen:
+            seen[word] += places[word] > 0
+        phrases = {"".join(_words(phrase)) for phrase in called if " " in phrase}
+        rank = 0 if _squash(query) in (_squash(action["name"]), short) else 1 if whole in phrases else 2
+        if any(places.values()):
+            found[identifier] = rank, places, set(_words(action.get("app", "")))
+    rare = {word: math.log(1 + len(ACTIONS) / (1 + count)) for word, count in seen.items()}
+
+    def order(identifier):
+        rank, places, app = found[identifier]
+        score = sum(rare[word] * points for word, points in places.items())
+        if ACTIONS[identifier].get("mac"):
+            score *= 0.7
+        if app and not app & set(wanted):
+            score *= 0.5
+        return rank, -score, len(ACTIONS[identifier]["name"]), identifier
+    return sorted(found, key=order)[:limit]
