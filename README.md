@@ -142,9 +142,11 @@ skill"*, install it, and run it. If a check fails, please send us the report.
 
 ## Feedback
 
-Something is wrong, or you miss something? [Tell us here](https://vullki.com/feedback/?tool=ios-shortcuts-skill&v=2.0.0),
-no account needed, or [open an issue](https://github.com/Vullki/ios-shortcuts-skill/issues). To change the skill
-itself, see [CONTRIBUTING.md](CONTRIBUTING.md). What is new: [CHANGELOG.md](CHANGELOG.md).
+Something is wrong, or you miss something? Tell us at
+**[vullki.com/feedback](https://vullki.com/feedback/?tool=ios-shortcuts-skill&v=2.0.0)**. You don't need an account.
+Or [open an issue](https://github.com/Vullki/ios-shortcuts-skill/issues) on GitHub.
+
+To change the skill itself, see [CONTRIBUTING.md](CONTRIBUTING.md). What is new: [CHANGELOG.md](CHANGELOG.md).
 
 ## Credits
 
