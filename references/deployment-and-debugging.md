@@ -5,20 +5,18 @@
 | Step | Where | Notes |
 |---|---|---|
 | Build a `.shortcut` | Anywhere (Windows/Linux/Mac) | A plist. Parseable and lintable. |
-| **Sign it** | **macOS only** | `shortcuts sign`. No iOS or Windows equivalent exists. |
+| **Sign it** | macOS, Windows, Linux | Native on macOS; hosted Shortcuty signing otherwise. |
 | Import on iPhone/iPad | iOS 15+ | **Only signed files import.** |
 | Import on Mac | macOS 12+ | Unsigned files import fine on a Mac. |
 | Import unsigned file | iOS 13/14 only | Needs Settings → Shortcuts → **Allow Untrusted Shortcuts** (the toggle is grayed out until any shortcut has run once). |
 
 Consequences worth stating plainly to a user:
 
-1. If the user has no Mac, you cannot ship them an importable `.shortcut`
-   file. Ship a **build recipe** (numbered actions) for the Shortcuts app, or a
-   plist plus a one-command signing script they run on any Mac they can borrow.
-2. Signing `anyone` mode **notarizes through iCloud**: it requires a signed-in
-   iCloud session and network access, and sends a copy of the shortcut to
-   Apple for validation. `people-who-know-me` signs locally and restricts
-   import to the user's own devices and contacts.
+1. Use `python scripts/sign_shortcut.py In.shortcut -o "Out signed.shortcut"`.
+   The command lints first and uses native signing on macOS when available.
+2. Hosted signing uploads the unsigned file to Shortcuty. Get explicit consent
+   the first time, and don't promise a signed file until the command succeeds.
+
 3. If `shortcuts sign` rejects a generated plist ("isn't in the correct
    format"): convert first (`plutil -convert binary1 in -o out`), run the
    linter and fix everything it flags, or build a one-action skeleton in

@@ -181,7 +181,7 @@ def main():
     b.dump(out, fmt=plistlib.FMT_XML if args.xml else plistlib.FMT_BINARY)
     print("built %s (%d actions, %s plist)" % (out, len(b.actions), "XML" if args.xml else "binary"))
     print("next: lint with scripts/validate_shortcut.py, then deploy — see references/deployment-and-debugging.md")
-    print("  iOS 15+ import needs a SIGNED file: on a Mac run  shortcuts sign --mode anyone --input %s --output signed.shortcut" % out)
+    print("  iOS 15+ import needs a SIGNED file: run  python scripts/sign_shortcut.py \"%s\" -o signed.shortcut" % out)
 
 
 if __name__ == "__main__":
