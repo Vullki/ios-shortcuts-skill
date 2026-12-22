@@ -110,7 +110,7 @@ A spec is a JSON file with a name and a list of actions:
 
 A `condition` is one of: is, is not, contains, does not contain, begins with, ends with, has any value, does
 not have any value, is less than, is less than or equal to, is greater than, is greater than or equal to, is
-between (`"compare": [1, 10]`), is today. Compare with a text, a number without quotes, or a `"{name}"`.
+between (`"compare": [1, 10]`). Compare with a text, a number without quotes, or a `"{name}"`.
 
 **Every other action** of the Shortcuts app works through `raw`. Look each one up first, by its name in the
 app: `python scripts/find_action.py speak text` prints its identifier and fields, and those go into the spec:

@@ -376,6 +376,10 @@ class Blocks(BuildCase):
         self.assertRefused("Repeat", {"do": "repeat", "count": 2}, {"do": "else"})
         self.assertRefused("menu", {"do": "menu", "items": ["a"]}, {"do": "endif"})
 
+    def test_is_today_is_refused_because_an_iphone_stops_there(self):
+        with self.assertRaisesRegex(SpecError, "is today.*Format Date"):
+            build({"name": "x", "actions": [{"do": "if", "input": "{now}", "condition": "is today"}, {"do": "endif"}]})
+
     def test_conditions(self):
         def test(**step):
             fields = self.last(CLIP, dict(self.IF, **step))

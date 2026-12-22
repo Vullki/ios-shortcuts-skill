@@ -156,6 +156,7 @@ notification at the end. Make a second run harmless, because the same trigger ca
 | A field is empty in the editor | Wrong field name or shape: `E_INPUT_KEY`, `E_FIELD_SHAPE`, `E_MISSING_FIELD` |
 | The text shows `{name}` | The variable was never inserted: `W_LITERAL_PLACEHOLDER` |
 | A value is missing in the result | It comes from an action that has not run, or from the other side of an If: `E_DANGLING_REF`, `W_FORWARD_REF`, `W_UNSET_VARIABLE` |
+| "Please choose a value for each parameter in this action" | An If without a value, or one that checks "is today". For dates, compare the texts of two Format Date actions |
 | An If always goes the same way | No input, or a comparison of the wrong kind: `E_COND_INPUT`, `E_COND_CODE`, `E_COND_LITERAL`. Show both values with a probe |
 | It adds instead of dividing | The sign has to be `÷`: `E_MATH_OP` |
 | Nothing happens at the end | It ends on an action that shows nothing: `W_NO_VISIBLE_OUTPUT`. For a notification: notifications of the Shortcuts app are off, or a Focus hides them |

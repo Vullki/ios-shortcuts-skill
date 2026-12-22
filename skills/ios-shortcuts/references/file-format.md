@@ -206,7 +206,7 @@ If, Choose from Menu and both Repeats are several actions with the same identifi
 | 100, 101 | has any value, does not have any value | |
 | 0, 1, 2, 3 | less than, less than or equal, greater than, greater than or equal | `WFNumberValue`; for dates `WFDate` |
 | 1003 | is between | `WFNumberValue` and `WFAnotherNumber`; for dates `WFDate` and `WFAnotherDate` |
-| 1002 | is today | |
+| 1002 | is today | Only in Find actions. In an If it can stop the shortcut on iOS 18 and later, so compare two dates written as text |
 | 1000, 1001 | is in the next, is in the last | `WFDuration`, an amount |
 
 ## Find actions

@@ -92,7 +92,7 @@ class Skill(unittest.TestCase):
     def test_conditions_are_the_words_of_the_builder(self):
         sentence = re.search(r"A `condition` is one of: (.+?)\. ", " ".join(self.body.split())).group(1)
         words = re.sub(r" \(.*?\)", "", sentence).split(", ")
-        self.assertEqual(set(words), set(CONDITIONS.values()) - {"is in the next", "is in the last"})
+        self.assertEqual(set(words), set(CONDITIONS.values()) - {"is in the next", "is in the last", "is today"})
 
     def test_every_field_of_a_verb_reaches_the_schema(self):
         schema = json.loads(read(IN_SKILL + "assets/spec.schema.json"))

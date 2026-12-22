@@ -21,7 +21,7 @@ you say to a shortcut on your iPhone.
 - **Questions while installing** (`importQuestion`), so that phone numbers, addresses and keys stay on the iPhone.
 - **More that a spec can say**: conditions in words, `headers`, `json` and `form` for web requests, WhatsApp messages,
   the conditions of Find actions, the current time as `{now}`, and icons by name.
-- **A self-test for your iPhone**: 36 checks of almost every command, with a report at the end.
+- **A self-test for your iPhone**: 35 checks of almost every command, with a report at the end.
 - **New examples**: save a link from the Share Sheet, write a WhatsApp message, look something up on Wikipedia, send a
   note to your own web service.
 - **A way to tell us**: [feedback without an account](https://vullki.com/feedback/?tool=ios-shortcuts-skill&v=2.0.0).

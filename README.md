@@ -137,7 +137,7 @@ If your computer does not know `python`, write `python3` on Linux and Mac, or `p
 ## Test it on your iPhone
 
 The skill brings a shortcut that tests the skill: it runs almost every command on your iPhone, compares each result with
-the right one, and shows a report of 36 checks. Ask your agent to *"build and sign the self-test of the ios-shortcuts
+the right one, and shows a report of 35 checks. Ask your agent to *"build and sign the self-test of the ios-shortcuts
 skill"*, install it, and run it. If a check fails, please send us the report.
 
 ## Feedback

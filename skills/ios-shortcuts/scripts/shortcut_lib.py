@@ -573,6 +573,9 @@ class ShortcutBuilder:
 
     def if_begin(self, input=None, condition=100, compare=None, group=None):
         code = self._condition(condition)
+        if code == 1002:  # seen on an iPhone: "Please choose a value for each parameter in this action"
+            raise SpecError('"is today" stops the shortcut on newer iOS versions. Write both dates as text with two Format Date '
+                            'actions (is.workflow.actions.format.date, yyyy-MM-dd), one of them for {now}, and compare the texts with "is".')
         return self._open(IF, {"WFInput": input, "WFCondition": code, **self._comparison(code, compare)}, group)
 
     def _comparison(self, code, compare):
