@@ -252,6 +252,13 @@ class Fields(LintCase):
         self.assertCaught("W_NO_INPUT", act("setvariable", WFVariableName="Total"), SHOW, severity="warning")
         self.assertFine(act("setvariable", WFVariableName="Total"), SHOW, code="E_MISSING_FIELD")
 
+    def test_a_field_that_people_always_fill(self):
+        for name, key in (("playmusic", "WFMediaItems"), ("image.convert", "WFInput"), ("properties.images", "WFContentItemPropertyName"),
+                          ("alert", "WFAlertActionMessage")):
+            self.assertIn(key, self.assertCaught("W_MISSING_FIELD", act(name), severity="warning"))
+        self.assertFine(act("alert", WFAlertActionMessage="Hi"))
+        self.assertIn("WFInput", self.assertCaught("E_INPUT_KEY", TEXT, act("image.convert", WFImage=att())))
+
     def test_the_end_of_a_block_needs_no_input(self):
         self.assertFine(TEXT, act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=0, WFInput=att()), SHOW,
                         act("repeat.each", GroupingIdentifier="G1", WFControlFlowMode=2))

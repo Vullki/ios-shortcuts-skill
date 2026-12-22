@@ -87,6 +87,7 @@ A spec is a JSON file with a name and a list of actions:
 | `getdict` | `key`, `input` | Takes a value out of JSON, such as `user.name` |
 | `detectlinks` | `input` | Finds the links in a text |
 | `firstitem` | `input` | Takes the first item of a list |
+| `lastitem` | `input` | Takes the last item of a list |
 | `changecase` | `input`, `case` | `lowercase`, `UPPERCASE`, `Capitalize Every Word`, `Capitalize with Title Case`, `Capitalize with sentence case` |
 | `replace` | `input`, `find`, `replace`, `caseSensitive`, `regex` | Replaces text |
 | `calculate` | `input`, `operation`, `operand` | `+`, `-`, `*` or `/` |

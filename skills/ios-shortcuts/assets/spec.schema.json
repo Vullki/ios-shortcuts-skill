@@ -37,8 +37,8 @@
             "type": "string",
             "enum": [
               "text", "ask", "show", "alert", "notify", "quicklook", "getclipboard", "setclipboard", "setvar", "getvar",
-              "url", "openurl", "download", "getdict", "detectlinks", "firstitem", "changecase", "replace", "calculate",
-              "sendmessage", "wait", "if", "else", "endif", "menu", "case", "endmenu", "repeat", "repeateach", "endrepeat",
+              "url", "openurl", "download", "getdict", "detectlinks", "firstitem", "lastitem", "changecase", "replace",
+              "calculate", "sendmessage", "wait", "if", "else", "endif", "menu", "case", "endmenu", "repeat", "repeateach", "endrepeat",
               "comment", "raw", "endblock"
             ]
           },

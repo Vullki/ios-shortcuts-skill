@@ -22,6 +22,9 @@ EVERYDAY = {
     "com.apple.mobiletimer-framework.MobileTimerIntents.MTCreateAlarmIntent": ("set an alarm", "wake me up"),
     "com.apple.mobilenotes.SharingExtension": ("make a note", "create note"),
     "com.apple.ShortcutsActions.SetSilentModeAction": ("silent mode", "mute"),
+    A + "date": ("what day is it", "current date"),
+    A + "text.changecase": ("capital letters",),
+    A + "text.trimwhitespace": ("remove extra spaces",),
     "com.apple.clock.StartStopwatchIntent": ("stopwatch",),
     "com.apple.reminders.TTRCreateListAppIntent": ("new reminders list",),
     A + "getitemfromlist": ("last item",),
@@ -151,7 +154,8 @@ class Catalogue(unittest.TestCase):
 
     def test_required_fields_are_real_fields(self):
         for ident, action in apple_actions.ACTIONS.items():
-            for key in action.get("needs", []):
+            self.assertFalse(set(action.get("needs", [])) & set(action.get("wants", [])), ident)
+            for key in action.get("needs", []) + action.get("wants", []):
                 self.assertIn(key, action["fields"], ident)
 
     def test_field_kind(self):

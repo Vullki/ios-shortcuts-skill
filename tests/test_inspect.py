@@ -5,15 +5,17 @@
 """
 from contextlib import redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import paths  # noqa: F401
+from paths import SKILL
 from build_shortcut import build
 import inspect_shortcut
+from shortcut_lib import load_shortcut
 
 
 class Inspect(unittest.TestCase):
@@ -82,6 +84,25 @@ class Inspect(unittest.TestCase):
         plain = self.shown({"do": "comment", "text": "hi"})
         self.assertIn("Share sheet: no", plain)
         self.assertNotIn("Asks while installing", plain)
+
+    def test_whether_an_iphone_takes_the_file(self):
+        self.assertIn("Signed: no", self.shown({"do": "comment", "text": "hi"}))
+        said = StringIO()
+        signed = os.path.join(SKILL, "examples", "Open First URL in Clipboard.shortcut")
+        with patch.object(sys, "argv", ["inspect_shortcut.py", signed]), redirect_stdout(said):
+            inspect_shortcut.main()
+        self.assertIn("Signed: yes", said.getvalue())
+
+    def test_settings_of_the_editor_are_left_out(self):
+        self.assertNotIn("ShowHeaders", self.shown({"do": "download", "url": "https://example.com", "headers": {"X-Key": "1"}}))
+
+    def test_an_editable_copy_goes_into_a_new_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path, copy = Path(folder, "My Test.shortcut"), Path(folder, "copy", "here", "My Test.unsigned.shortcut")
+            build({"name": "x", "actions": [{"do": "show", "text": "Hi"}]}).dump(path)
+            with patch.object(sys, "argv", ["inspect_shortcut.py", str(path), "--extract", str(copy)]), redirect_stdout(StringIO()):
+                inspect_shortcut.main()
+            self.assertEqual(load_shortcut(copy), load_shortcut(path))
 
     def test_details_of_a_variable(self):
         def part(offset, **extra):

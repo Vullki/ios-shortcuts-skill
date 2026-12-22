@@ -255,6 +255,12 @@ class ToolsOpenSignedFiles(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("E_BAD_UUID", done.stdout)
 
+    def test_lint_says_whether_the_file_is_signed(self):
+        self.assertIn("(signed)", self.run_tool("validate_shortcut.py", self.signed).stdout)
+        plain = self.path("Water Plants.unsigned.shortcut")
+        self.write(plain, plistlib.dumps(sample_workflow(6)))
+        self.assertIn("(not signed yet)", self.run_tool("validate_shortcut.py", plain).stdout)
+
     def test_extract_writes_an_editable_unsigned_copy(self):
         copy = self.path("Water Plants.unsigned.shortcut")
         done = self.run_tool("inspect_shortcut.py", self.signed, "--extract", copy)

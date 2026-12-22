@@ -37,6 +37,7 @@ on both.
 | `E_UNKNOWN_ACTION` | Shortcuts has no action with this identifier | Look it up with `find_action.py` |
 | `E_INPUT_KEY` | A field the action needs is missing, and another one is unknown: usually the wrong name | Take the name from `find_action.py` |
 | `E_MISSING_FIELD` | A field the action needs is missing | Fill it |
+| `W_MISSING_FIELD` | A field is missing that shortcuts made in the app nearly always fill, such as the picture to convert | Fill it, or tell the person what to choose in the action |
 | `E_FIELD_SHAPE` | The value has a shape the app drops, so the field is empty on the device | The message says what the field takes |
 | `E_EMPTY_LOCATION` | A place is blank | Give it a variable that holds a location |
 | `E_MATH_OP` | `/` or `*` as a sign, which the app reads as `+` | Write `÷` or `×` |

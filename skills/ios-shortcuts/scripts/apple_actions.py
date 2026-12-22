@@ -93,7 +93,9 @@ def closest(identifier):
     return known[match[0]] if match else None
 
 
-SMALL_WORDS = set("a an and any at do for from i in into is it me my not of off on or please some that the this to up with".split())
+SMALL_WORDS = set("""a am an and any are at be been can could did do does for from get he her here him how i in into is it just let lets like
+    may me might my need not of off on or our please she should some that the their them there they this to up us want was we were what
+    where which who whom whose why will with would you your""".split())
 
 
 def _words(text):
@@ -101,6 +103,11 @@ def _words(text):
     words = [w[:-1] if len(w) > 3 and w[-1] == "s" and w[-2] != "s" and w != "news" else w
              for w in re.findall(r"[a-z0-9]+", text.lower())]
     return [w for w in words if w not in SMALL_WORDS] or words
+
+
+def _phrases(called):
+    """The entries of two or more words, without their spaces and small words."""
+    return {"".join(_words(phrase)) for phrase in called if " " in phrase}
 
 
 def search(query, limit=12):
@@ -112,16 +119,16 @@ def search(query, limit=12):
     for identifier, action in ACTIONS.items():
         if action.get("old"):
             continue
-        name, called = _words(action["name"]), action.get("words", "").split(", ")
+        name, called, more = _words(action["name"]), action.get("words", "").split(", "), action.get("more", "").split(", ")
         short, joined = _squash(identifier.replace(PREFIX, "")), "".join(name)
-        others = {word for phrase in called for word in _words(phrase)}
+        others, further = ({word for phrase in phrases for word in _words(phrase)} for phrases in (called, more))
         labels = {word for label, _ in action["fields"].values() for word in _words(label)}
-        places = {word: 4 + (word in others) / 2 if word in name else 3 if word in others else 2.5 if word in joined and len(word) > 2
-                  else 2 if word in short and len(word) > 2 else 1 if word in labels else 0 for word in seen}
+        places = {word: 4 + (word in others) / 2 if word in name else 3 if word in others
+                  else 2 if word in further or len(word) > 2 and (word in joined or word in short) else 1 if word in labels else 0
+                  for word in seen}
         for word in seen:
             seen[word] += places[word] > 0
-        phrases = {"".join(_words(phrase)) for phrase in called if " " in phrase}
-        rank = 0 if _squash(query) in (_squash(action["name"]), short) else 1 if whole in phrases else 2
+        rank = 0 if _squash(query) in (_squash(action["name"]), short) else 1 if whole in _phrases(called) else 2 if whole in _phrases(more) else 3
         if any(places.values()):
             found[identifier] = rank, places, set(_words(action.get("app", "")))
     rare = {word: math.log(1 + len(ACTIONS) / (1 + count)) for word, count in seen.items()}

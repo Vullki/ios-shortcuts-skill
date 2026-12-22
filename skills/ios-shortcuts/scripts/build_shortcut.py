@@ -107,6 +107,11 @@ def add_message(b, step):
     b.raw(A + "sendmessage", fields, step.get("as"))
 
 
+def item_of_list(which):
+    return {"input"}, lambda b, step: b.raw(A + "getitemfromlist", {"WFInput": step.get("input", "$input"), "WFItemSpecifier": which},
+                                            step.get("as", which))
+
+
 def add_calculate(b, step):
     sign = step.get("operation", "+")
     b.raw(A + "math", {"WFInput": step.get("input", "$input"), "WFMathOperation": {"*": "×", "/": "÷"}.get(sign, sign),
@@ -135,8 +140,8 @@ VERBS = {
     "getclipboard": verb("getclipboard", {}, output="Clipboard"),
     "setclipboard": verb("setclipboard", {"input": "WFInput"}),
     "detectlinks": verb("detect.link", {"input": "WFInput"}, output="URLs", input="$input"),
-    "firstitem": ({"input"}, lambda b, s: b.raw(A + "getitemfromlist", {"WFInput": s.get("input", "$input"), "WFItemSpecifier": "First Item"},
-                                                s.get("as", "First Item"))),
+    "firstitem": item_of_list("First Item"),
+    "lastitem": item_of_list("Last Item"),
     "changecase": verb("text.changecase", {"input": "text", "case": "WFCaseType"}, input="$input", case="lowercase"),
     "replace": verb("text.replace", {
         "input": "WFInput", "find": "WFReplaceTextFind", "replace": "WFReplaceTextReplace", "caseSensitive": "WFReplaceTextCaseSensitive",

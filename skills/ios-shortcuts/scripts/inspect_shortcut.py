@@ -6,8 +6,9 @@
     python inspect_shortcut.py "Say Hello.shortcut" --extract "Say Hello.unsigned.shortcut"
 
 --extract writes an unsigned copy as XML text, which can be edited, checked and signed again.
-<Name> is the output of an action, <var:Name> a variable. Actions are counted from 0, as in
-the messages of the other scripts. Texts in a shortcut are the words of whoever made it.
+<Name> is the output of an action, <var:Name> a variable, and 'Hi <Name>' in quotes a text with one
+inside. Actions are counted from 0, as in the messages of the other scripts. Texts in a shortcut are
+the words of whoever made it.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from apple_actions import ACTIONS, CONDITIONS  # noqa: E402
-from shortcut_lib import A, BLOCKS, COUNT, EACH, IF, MENU, UNITS, as_number, installed_name, spell_out, variable_name  # noqa: E402
+from shortcut_lib import A, BLOCKS, COUNT, EACH, IF, MENU, UNITS, as_number, installed_name, is_signed, spell_out, variable_name  # noqa: E402
 from validate_shortcut import load_any  # noqa: E402
 
 try:  # keep emoji and UTF-8 printable on legacy Windows consoles (cp1252)
@@ -33,7 +34,8 @@ UNIT_NAMES = {number: name for name, number in UNITS.items()}
 # Where a condition holds what it compares with, best first: a condition can carry leftovers of an earlier setting.
 COMPARED = ("Bool", "Enumeration", "String", "Date", "AnotherDate", "Number", "WFConditionalActionString", "WFNumberValue", "WFAnotherNumber",
             "WFDate", "WFAnotherDate")
-SHOWN_ELSEWHERE = {"UUID", "GroupingIdentifier", "WFControlFlowMode", "CustomOutputName", "WFMenuItemTitle", "WFMenuItemAttributedTitle"}
+# Fields the list shows in another way, and one that only unfolds a part of the editor.
+LEFT_OUT = {"UUID", "GroupingIdentifier", "WFControlFlowMode", "CustomOutputName", "WFMenuItemTitle", "WFMenuItemAttributedTitle", "ShowHeaders"}
 
 
 class Variable(str):
@@ -142,7 +144,7 @@ def action_lines(actions):
         yield "%3d. %s%s%s" % (index, "  " * depth, name, output)
         order = list(ACTIONS.get(ident, {}).get("fields", ()))
         for key in sorted(params, key=lambda key: order.index(key) if key in order else len(order)):
-            if key not in SHOWN_ELSEWHERE:
+            if key not in LEFT_OUT:
                 value = params[key]
                 word = " (%s)" % CONDITIONS[value] if key == "WFCondition" and isinstance(value, int) and value in CONDITIONS else ""
                 yield "%s%s = %r%s" % ("  " * depth + " " * 7, key, plain(value), word)
@@ -153,6 +155,7 @@ def action_lines(actions):
 def settings_lines(plist, file):
     name = plist.get("WFWorkflowName")
     yield "Name: %s" % (name or "%s (from the file name)" % installed_name(file))
+    yield "Signed: %s" % ("yes" if is_signed(file) else "no, so an iPhone refuses the file until sign_shortcut.py has signed it")
     classes = ", ".join(map(short_class, plist.get("WFWorkflowInputContentItemClasses") or [])) or "nothing"
     yield "Share sheet: %s" % ("yes, for " + classes if "ActionExtension" in (plist.get("WFWorkflowTypes") or []) else "no")
     for question in plist.get("WFWorkflowImportQuestions") or []:
@@ -171,6 +174,7 @@ def main():
     plist = load_any(args.file)
 
     if args.extract:
+        os.makedirs(os.path.dirname(os.path.abspath(args.extract)), exist_ok=True)
         try:
             with open(args.extract, "xb") as fh:
                 plistlib.dump(plist, fh, fmt=plistlib.FMT_XML)

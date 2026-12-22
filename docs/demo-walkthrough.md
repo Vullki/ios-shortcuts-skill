@@ -16,6 +16,7 @@ python skills/ios-shortcuts/scripts/inspect_shortcut.py docs/broken-post-clipboa
 
 ```text
 Name: broken-post-clipboard (from the file name)
+Signed: no, so an iPhone refuses the file until sign_shortcut.py has signed it
 Share sheet: no
 Icon: glyph 59511, colour 431817727
 Made with: Shortcuts 2700.0.4
@@ -50,7 +51,7 @@ python skills/ios-shortcuts/scripts/validate_shortcut.py docs/broken-post-clipbo
 ```
 
 ```text
-docs/broken-post-clipboard.shortcut, checked for iPhone and iPad
+docs/broken-post-clipboard.shortcut (not signed yet), checked for iPhone and iPad
   ERROR E_MACOS_ONLY action[1] Run Shell Script: This action only works on a Mac; on iPhone and iPad the shortcut stops here.
   ERROR E_INPUT_KEY action[1] Run Shell Script: Run Shell Script has no field 'WFScript', and its 'Script' is missing, so the action arrives empty.
   ERROR E_COND_NO_INPUT action[2] If: This If has no input (WFInput), so there is nothing to test.

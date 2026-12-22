@@ -435,6 +435,7 @@ class Verbs(BuildCase):
             {"do": "getdict", "input": "{reply}", "key": "data.{text}", "as": "value"},
             {"do": "detectlinks", "input": "{value}", "as": "links"},
             {"do": "firstitem", "input": "{links}", "as": "first"},
+            {"do": "lastitem", "input": "{links}", "as": "last"},
             {"do": "if", "input": "{first}"},
             {"do": "openurl", "url": "{first}"},
             {"do": "else"},
@@ -480,7 +481,11 @@ class Verbs(BuildCase):
 
     def test_outputs_named_without_as(self):
         self.assertClean({"do": "getclipboard"}, {"do": "detectlinks", "input": "{Clipboard}"}, {"do": "firstitem", "input": "{URLs}"},
-                         {"do": "show", "text": "{First Item}"})
+                         {"do": "lastitem", "input": "{URLs}"}, {"do": "show", "text": "{First Item} {Last Item}"})
+
+    def test_items_of_a_list(self):
+        for do, item in (("firstitem", "First Item"), ("lastitem", "Last Item")):
+            self.assertEqual(self.last(CLIP, {"do": do, "input": "{clip}"})["WFItemSpecifier"], item)
 
     def test_mistakes_in_a_spec(self):
         self.assertRefused(r'actions\[0\] \(replace\).*needs "find"', {"do": "replace", "input": "{input}"})
@@ -503,7 +508,12 @@ class Verbs(BuildCase):
         self.assertEqual(icon(glyph="airplane", color="Blue"), {"WFWorkflowIconGlyphNumber": 59648, "WFWorkflowIconStartColor": 463140863})
         self.assertEqual(icon(glyph=59511)["WFWorkflowIconGlyphNumber"], 59511)
         self.assertEqual(icon(WFWorkflowIconStartColor=255)["WFWorkflowIconStartColor"], 255)
+        for word, glyph in (("gym", "personLifting"), ("Coffee", "mug"), ("money", "dollarSign"), ("groceries", "groceryStore")):
+            self.assertEqual(icon(glyph=word), icon(glyph=glyph), "an everyday word gets the glyph that fits")
+        self.assertEqual(icon(glyph="note"), icon(glyph="Note"))
+        self.assertNotEqual(icon(glyph="note"), icon(glyph="musicNote"), "a name goes before the words of other glyphs")
         self.assertRefused("airplane", SHOW, icon={"glyph": "airplan"})
+        self.assertRefused("dollarSign", SHOW, icon={"glyph": "expensess"})
         self.assertRefused("purple", SHOW, icon={"color": "purpel"})
 
 

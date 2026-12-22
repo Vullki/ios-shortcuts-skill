@@ -53,6 +53,14 @@ def load_shortcut(path):
                                 % (path, type(exc).__name__)) from None
 
 
+def is_signed(path):
+    """Whether an iPhone installs it: a signed file, or an iCloud link, behind which Apple signs."""
+    if re.match(r"\s*https?://", str(path)):
+        return True
+    with open(path, "rb") as f:
+        return f.read(len(SIGNED_MAGIC)) == SIGNED_MAGIC
+
+
 def installed_name(path):
     """The name a file gets on the iPhone: the file name decides, nothing inside the file does."""
     return re.sub(r"(\.unsigned)?\.(shortcut|plist)$", "", os.path.basename(str(path)), flags=re.IGNORECASE)
@@ -160,13 +168,16 @@ def _icon_number(kind, value):
     if not isinstance(value, str):
         return value
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons.json"), encoding="utf-8") as file:
-        names = json.load(file)[kind]
-    numbers = {name.lower(): number for name, number in names.items()}
-    if value.lower() in numbers:
-        return numbers[value.lower()]
-    near = difflib.get_close_matches(value.lower(), numbers, n=5, cutoff=0.5)
+        icons = json.load(file)
+    called = {name.lower(): name for name in icons[kind]}
+    for name, words in icons["words"].items() if kind == "glyphs" else ():
+        for word in words.split(", "):  # an everyday word, such as "gym", means the first glyph people call that
+            called.setdefault(word, name)
+    if value.lower() in called:
+        return icons[kind][called[value.lower()]]
+    near = dict.fromkeys(called[word] for word in difflib.get_close_matches(value.lower(), called, n=5))
     raise SpecError('there is no icon %s called "%s".%s assets/icons.json lists them all.' % (
-        "colour" if kind == "colors" else "glyph", value, " Close: %s." % ", ".join(n for n in names if n.lower() in near) if near else ""))
+        "colour" if kind == "colors" else "glyph", value, " Close: %s." % ", ".join(near) if near else ""))
 
 
 # --- writing actions ---------------------------------------------------------

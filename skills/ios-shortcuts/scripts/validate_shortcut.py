@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from apple_actions import ACTIONS, CONDITIONS, closest, condition_code, field_kind  # noqa: E402
 from shortcut_lib import (  # noqa: E402
     A, BLOCKS, BRACES_BELONG, COUNT, EACH, IF, LOOP_VARIABLE, MENU, PLACEHOLDER, UUID_RE, ShortcutFileError,
-    has_old_format, is_number, load_shortcut, references, utf16_len)
+    has_old_format, is_number, is_signed, load_shortcut, references, utf16_len)
 
 try:  # keep UTF-8 printable on legacy Windows consoles (cp1252)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -280,14 +280,16 @@ def check_fields(f, index, ident, params):
     unknown = [k for k in params if not (k in fields or k in COMMON_FIELDS or k in action.get("also", ())
                                          or k.startswith(("Show-", "IntentApp")))]
     needs = action.get("needs", []) if params.get("WFControlFlowMode") in (None, 0) else []
-    missing = [k for k in needs if k not in params and STANDS_IN_FOR.get(k) not in params]
-    if missing and unknown:
+    missing, unfilled = ([k for k in keys if k not in params and STANDS_IN_FOR.get(k) not in params] for keys in (needs, action.get("wants", [])))
+    if (missing or unfilled) and unknown:
         f.error("E_INPUT_KEY", "%s has no field %s, and its %s is missing, so the action arrives empty."
-                % (name, listed(unknown), listed(missing)), index, ident)
+                % (name, listed(unknown), listed(missing or unfilled)), index, ident)
     elif missing == ["WFInput"] and ident in MAY_LACK_INPUT:
         f.warn("W_NO_INPUT", "%s has no input, so it stores nothing." % name, index, ident)
     elif missing:
         f.error("E_MISSING_FIELD", "%s needs %s." % (name, listed(missing)), index, ident)
+    elif unfilled:
+        f.warn("W_MISSING_FIELD", "%s has no %s, which shortcuts made in the app nearly always fill." % (name, listed(unfilled)), index, ident)
     else:
         for key in unknown:
             f.warn("W_UNKNOWN_FIELD", "%s has no field %r, so iOS ignores it.%s" % (name, key, did_you_mean(key, fields)), index, ident)
@@ -557,7 +559,8 @@ def main():
         report[target] = {"errors": errors, "warnings": warnings, "info": notes, "summary": {
             "errorCount": len(errors), "warningCount": len(warnings), "infoCount": len(notes), "target": target, "minOS": args.min_os}}
         if not args.json:
-            print("%s, checked for %s" % (args.file, "iPhone and iPad" if target == "ios" else "Mac"))
+            print("%s (%s), checked for %s" % (args.file, "signed" if is_signed(args.file) else "not signed yet",
+                                               "iPhone and iPad" if target == "ios" else "Mac"))
             for item in found.items:
                 print("  " + describe(item))
             print("  %s: %d error(s), %d warning(s)" % ("FAILED" if errors else "PASSED", len(errors), len(warnings)))
