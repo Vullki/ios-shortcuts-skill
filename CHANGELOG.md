@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format follows [Keep a 
 
 ## [Unreleased] — 2026-11-26
 
+### Added
+
+- **Signing on Windows and Linux**, contributed by [Shortcuty](https://github.com/Shortcuty) in [#2](https://github.com/Vullki/ios-shortcuts-skill/pull/2). Nobody needs to own a Mac to get a signed shortcut anymore.
+
 ### Changed
 
 - **Organization renamed to Vullki.** The GitHub organization moved from DVRK-ORG to Vullki: `LICENSE`, `README.md` (badges, links, "Built by") and `SKILL.md` now say Vullki. Old `DVRK-ORG` links still redirect.

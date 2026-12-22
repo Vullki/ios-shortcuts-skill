@@ -110,6 +110,8 @@ Full worked example: [docs/demo-walkthrough.md](docs/demo-walkthrough.md) — a 
 
 ## Signing
 
+> **Signing on Windows and Linux is powered by [Shortcuty](https://shortcuty.app)**, who also contributed the code for it in [#2](https://github.com/Vullki/ios-shortcuts-skill/pull/2). Thank you!
+
 Use `python scripts/sign_shortcut.py INPUT.shortcut -o OUTPUT.shortcut`.
 The command lints before signing. It uses native signing on macOS and
 the [public Shortcuty Signing API](https://github.com/Shortcuty/Signing-Server-API-Documentation)
@@ -177,6 +179,10 @@ On-device import and signing still need real Apple hardware — see the release 
 ## Contributing
 
 Issues and PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). If you add a lint rule, add its test in `scripts/test_lint.py` in the same change.
+
+## Credits
+
+- **[Shortcuty](https://github.com/Shortcuty)** — the free signing service behind Windows and Linux signing, and the author of `scripts/sign_shortcut.py` and its tests. Shortcuty is an independent service. [API documentation](https://github.com/Shortcuty/Signing-Server-API-Documentation).
 
 ## License
 
