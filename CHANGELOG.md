@@ -12,8 +12,8 @@ you say to a shortcut on your iPhone.
 
 - **Signing on Windows and Linux**, contributed by [Shortcuty](https://github.com/Shortcuty) in
   [#2](https://github.com/Vullki/ios-shortcuts-skill/pull/2). Nobody needs to own a Mac to get a signed shortcut
-  anymore. The skill shows what would be uploaded, points out private data, and asks for every single shortcut. The
-  signed file is compared with the original before you get it. `--server` takes a signing server of your own.
+  anymore. The skill shows what would be uploaded, points out private data, and asks for every single shortcut. A
+  file signed by the service is compared with the original before you get it. `--server` takes a signing server of your own.
 - **A link and a QR code for every signed shortcut.** Tap the link on the iPhone, or point its camera at the code.
 - **Signed files and iCloud links open on every computer**, to explain, check or change them. `inspect_shortcut.py
   --extract` writes a copy that can be edited.

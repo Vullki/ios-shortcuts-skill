@@ -4,8 +4,8 @@
 
 A Mac that is signed in to iCloud signs with Apple's own tool. Everywhere else a
 free web service does it (Shortcuty by default, or another one with --server).
-That upload needs the person's approval: the first run uploads nothing, shows what
-would be sent, and prints the code that the second run needs.
+Both put a copy online, so both need the person's approval: the first run sends
+nothing, shows what would be sent, and prints the code that the second run needs.
 
 Either way Apple keeps a copy on iCloud. Its link installs the shortcut too, and
 "Say Hello.qr.png" is that link for the camera of the iPhone.
@@ -102,7 +102,17 @@ def run(args):
     data = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
 
     signed, how, rename = None, "by this Mac", ""
-    if args.backend == "native" or args.backend == "auto" and sys.platform == "darwin":
+    accepted = args.accept_upload
+    use_mac = args.backend == "native" or args.backend == "auto" and sys.platform == "darwin"
+    if use_mac and sys.platform != "darwin":
+        raise SignError("Apple's signing tool only exists on a Mac. Use --backend hosted here.")
+    # The code of the web service means that this Mac could not sign and the person agreed to the service.
+    if use_mac and (args.backend == "native" or accepted != approval_code(args.server, data)):
+        code = approval_code("this Mac, " + args.mode, data)
+        if accepted != code:
+            ask_first(plist, name, len(data), None, code, accepted)
+            return 3
+        accepted = None
         try:
             signed = native_sign(data, args.mode, name)
         except MacNotReady as exc:
@@ -116,8 +126,8 @@ def run(args):
         if len(data) > MAX_UPLOAD:
             raise SignError("This shortcut is too large for the web service (%d MB at most)." % (MAX_UPLOAD >> 20))
         code = approval_code(args.server, data)
-        if args.accept_upload != code:
-            ask_first(plist, name, len(data), host, code, args.accept_upload)
+        if accepted != code:
+            ask_first(plist, name, len(data), host, code, accepted)
             return 3
         try:
             signed = hosted_sign(args.server, host, data)
@@ -194,13 +204,15 @@ def approval_code(server, data):
 
 
 def ask_first(plist, name, size, host, code, previous):
+    """Show what would go online, and where. No host means that Apple's own tool signs."""
     actions = plist["WFWorkflowActions"]
     count = len(actions)
-    print("Nothing was uploaded yet: a web service has to sign this shortcut, and the person must agree first.\n")
+    signer = "a web service" if host else "Apple"
+    print("Nothing was uploaded yet: %s has to sign this shortcut, and the person must agree first.\n" % signer)
     if previous:
         print("  The code %s does not match: the shortcut or the service changed since it was shown.\n" % previous)
     print("  Shortcut: %s (%d action%s, %.1f KB)" % (name, count, "" if count == 1 else "s", size / 1024))
-    print("  Goes to:  %s, which receives everything in it" % host)
+    print("  Goes to:  %s, which receives everything in it" % (host or "Apple, through the signing tool of this Mac"))
     print("  Stays at: Apple's iCloud, where anyone with the signed file or its link can read it")
     found = find_private_data(plist)
     if found:
@@ -222,8 +234,6 @@ def ask_first(plist, name, size, host, code, previous):
 
 def native_sign(data, mode, name):
     """Sign with Apple's own tool. Raises MacNotReady when the Mac has no tool or no iCloud sign-in."""
-    if sys.platform != "darwin":
-        raise SignError("Apple's signing tool only exists on a Mac. Use --backend hosted here.")
     tool = shutil.which("shortcuts")
     if not tool:
         raise MacNotReady("This Mac has no shortcuts command (it needs macOS 12 or newer).")

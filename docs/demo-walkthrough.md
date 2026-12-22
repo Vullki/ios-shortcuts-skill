@@ -115,6 +115,5 @@ python skills/ios-shortcuts/scripts/build_shortcut.py skills/ios-shortcuts/examp
 python skills/ios-shortcuts/scripts/sign_shortcut.py "Post Clipboard.unsigned.shortcut"
 ```
 
-The first command checks the result for iPhone and Mac before it writes a file. The second one signs it: a Mac
-does that by itself, and on every other computer [Shortcuty](https://shortcuty.app) does it, after you agreed to
-the upload. You get the file for your iPhone, a link, and a QR code to scan.
+The first command checks the result for iPhone and Mac before it writes a file. The second one signs it, after you
+agreed: a Mac with Apple's own tool, and every other computer through [Shortcuty](https://shortcuty.app). You get the file for your iPhone, a link, and a QR code to scan.

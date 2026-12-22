@@ -36,7 +36,8 @@ Know what starts it (a tap, Siri, the Share Sheet, an automation), what goes in,
 the end. Choose the rest yourself and mention what you chose.
 
 - **Private values**: let a phone number, address, password or API key be asked for on the iPhone, with an
-  `importQuestion`. Then it is never uploaded, and the shortcut can be shared.
+  `importQuestion`, and leave its `text` empty: `text` is the suggested answer, and that is uploaded. The person's
+  answer stays on the iPhone. To pass the shortcut on, share the link from signing, not the copy that holds the answer.
 - **Automations** ("when I arrive", "every morning"): the file holds the shortcut without its trigger. The
   person adds the trigger on the iPhone; [the guide](references/deployment-and-debugging.md#automations) has the steps.
 
@@ -63,6 +64,8 @@ A spec is a JSON file with a name and a list of actions:
 
 - `as` names what an action gives back, and `{minutes}` uses it in any later value. Write `{{minutes}}` to
   show the braces themselves.
+- A name made inside an `if` or `menu` holds nothing when another part ran. To use the result afterwards, put `as`
+  on the `endif` or `endmenu`, never the same `as` in both parts.
 - `{input}` is what the shortcut was started with, for example from the Share Sheet. To appear there, a spec
   needs `"types": ["ActionExtension"]` and what it accepts: `"inputClasses": ["WFURLContentItem"]`, or
   `WFStringContentItem`, `WFImageContentItem`, `WFPDFContentItem`, `WFGenericFileContentItem`.
@@ -134,8 +137,8 @@ This step is done when the file is written and every warning is either fixed or 
 
 `python scripts/sign_shortcut.py "On My Way.unsigned.shortcut"`
 
-A Mac that is signed in to iCloud signs by itself. Anywhere else [Shortcuty](https://shortcuty.app) signs it
-for free, which means uploading it: the first run sends nothing, shows what would be sent, and prints a code.
+A Mac that is signed in to iCloud signs with Apple's own tool. Anywhere else [Shortcuty](https://shortcuty.app)
+signs it for free. Both put a copy online: the first run sends nothing, shows what would be sent, and prints a code.
 Show the person that text and ask. After their yes to this upload, run the command again with the code. Give
 it up to five minutes.
 

@@ -13,19 +13,20 @@
 ## What signing does
 
 iPhone, iPad and Mac only open shortcut files that carry a signature from Apple. Signing wraps the file and
-adds a certificate. The actions stay the same: `sign_shortcut.py` opens the signed file, compares it with the
-original, and throws it away if anything differs.
+adds a certificate. The actions stay the same. When a service signs, `sign_shortcut.py` opens the signed file,
+compares its actions, questions and input settings with the original, and throws it away if they differ. What
+Apple's own tool signs on a Mac is not compared.
 
 | Who signs | Where | Good to know |
 |---|---|---|
 | Shortcuty's service (`--backend hosted`) | Any computer with internet access to `sign.shortcuty.app` | Free, no account, up to 25 MB. Needs the person's yes to the upload |
 | The same service, by hand | https://sign.shortcuty.app in any browser, or the free Shortcuty app on the iPhone | For agents without internet access |
-| Apple's own tool (`--backend native`) | A Mac that is signed in to iCloud | The shortcut goes to Apple only |
+| Apple's own tool (`--backend native`) | A Mac that is signed in to iCloud | The shortcut goes to Apple only. Needs the person's yes too |
 | Another service (`--server URL`) | Any computer | It has to answer like [Shortcuty's API](https://github.com/Shortcuty/Signing-Server-API-Documentation) |
 
 **A signed shortcut is public.** Whoever signs it, Apple keeps a readable copy on iCloud, and the link to it
 is what `sign_shortcut.py` prints. Anyone with the file or the link can read every text in the shortcut, so
-phone numbers, addresses, passwords and API keys belong in an `importQuestion`. When a shortcut is already
+phone numbers, addresses, passwords and API keys belong in an `importQuestion` with an empty `text`. When a shortcut is already
 signed with a key in it, tell the person to replace that key.
 
 **The name.** The iPhone takes the name from the file: `Say Hello.shortcut` becomes "Say Hello". Keep the file

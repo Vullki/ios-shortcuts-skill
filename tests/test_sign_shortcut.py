@@ -447,8 +447,36 @@ class ChoosesTheSigner(SigningCase):
                 self.assertEqual(code, 3)
                 tool.assert_not_called()
 
+    def agreed_on_mac(self, *args, native=None):
+        """Run on a Mac after the person said yes to the code of the first run."""
+        code, text, tool = self.with_platform("darwin", *args)
+        self.assertEqual(code, 3, text)
+        tool.assert_not_called()
+        approval = re.search(r"--accept-upload ([0-9a-f]{8})\b", text).group(1)
+        return self.with_platform("darwin", "--accept-upload", approval, *args, native=native)
+
+    def test_a_mac_asks_before_it_signs(self):
+        self.write(workflow("Call +15555550142"))
+        for args in ((), ("--backend", "native")):
+            with self.subTest(args=args):
+                code, text, tool = self.with_platform("darwin", *args)
+                self.assertEqual(code, 3)
+                tool.assert_not_called()
+                self.assertFalse(self.output.exists())
+                for expected in ("Nothing was uploaded", "Apple, through the signing tool of this Mac", "phone number", "--accept-upload"):
+                    self.assertIn(expected, text)
+                self.assertNotIn("127.0.0.1", text)
+
+    def test_a_yes_on_a_mac_covers_only_the_shortcut_that_was_shown(self):
+        _, text, _ = self.with_platform("darwin")
+        approval = re.search(r"--accept-upload ([0-9a-f]{8})\b", text).group(1)
+        self.write(workflow("Something else"))
+        code, _, tool = self.with_platform("darwin", "--accept-upload", approval)
+        self.assertEqual(code, 3)
+        tool.assert_not_called()
+
     def test_a_mac_signs_by_itself_without_the_service(self):
-        code, text, _ = self.with_platform("darwin", native=lambda data, mode, name: signed_copy(plistlib.loads(data)))
+        code, text, _ = self.agreed_on_mac(native=lambda data, mode, name: signed_copy(plistlib.loads(data)))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.service.received, [])
         self.assertTrue(self.output.exists())
@@ -457,18 +485,26 @@ class ChoosesTheSigner(SigningCase):
         self.assertNotIn('"input"', text)
 
     def test_a_mac_without_icloud_sign_in_asks_for_the_service(self):
-        code, text, _ = self.with_platform("darwin", native=sign.MacNotReady("sign in to iCloud first"))
+        code, text, _ = self.agreed_on_mac(native=sign.MacNotReady("sign in to iCloud first"))
         self.assertEqual(code, 3)
         self.assertIn("iCloud", text)
+        self.assertIn("127.0.0.1", text)
+        self.assertNotIn("does not match", text)
         self.assertEqual(self.service.received, [])
+        # The second yes, to the service, is not answered with the question about the Mac again.
+        approval = re.search(r"--accept-upload ([0-9a-f]{8})\b", text).group(1)
+        code, text, tool = self.with_platform("darwin", "--accept-upload", approval)
+        self.assertEqual(code, 0, text)
+        tool.assert_not_called()
+        self.assertEqual(len(self.service.received), 1)
 
     def test_other_mac_errors_do_not_switch_to_the_service(self):
-        code, text, _ = self.with_platform("darwin", native=sign.SignError("disk is full"))
+        code, text, _ = self.agreed_on_mac(native=sign.SignError("disk is full"))
         self.assertEqual(code, 1)
         self.assertIn("disk is full", text)
 
     def test_native_can_be_required(self):
-        code, _, _ = self.with_platform("darwin", "--backend", "native", native=sign.MacNotReady("sign in to iCloud first"))
+        code, _, _ = self.agreed_on_mac("--backend", "native", native=sign.MacNotReady("sign in to iCloud first"))
         self.assertEqual(code, 1)
 
     def test_native_needs_a_mac(self):

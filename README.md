@@ -71,8 +71,8 @@ Then start a new chat and ask for a shortcut.
 
 ## Signing and your privacy
 
-An iPhone only opens shortcut files that are signed. A Mac with iCloud can do that by itself. Everywhere else, a web
-service does it:
+An iPhone only opens shortcut files that are signed. A Mac with iCloud signs with Apple's own tool. Everywhere else, a
+web service does it:
 
 > **Signing on Windows and Linux is powered by [Shortcuty](https://shortcuty.app)**, who also contributed the code for
 > it in [#2](https://github.com/Vullki/ios-shortcuts-skill/pull/2). Thank you!
@@ -80,8 +80,8 @@ service does it:
 - **You are asked first, every time.** The skill shows what would be uploaded and points out phone numbers, email
   addresses, places and keys. One yes counts for one shortcut.
 - **A signed shortcut is public.** Whoever signs it, Apple keeps a copy on iCloud, and anyone with the file or its link
-  can read what is inside. So the skill lets the iPhone ask for private values while installing. Those are never
-  uploaded.
+  can read what is inside. So the skill lets the iPhone ask for private values while installing. Your answers stay
+  on the iPhone.
 - **You can choose another way.** Shortcuty is an independent service, free and without an account. You can use a
   signing server of your own, or sign by hand at [sign.shortcuty.app](https://sign.shortcuty.app).
 
