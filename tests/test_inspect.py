@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the list of actions that inspect_shortcut.py prints.
 
-    python scripts/test_inspect.py
+    python tests/test_inspect.py
 """
 from contextlib import redirect_stdout
 from io import StringIO
@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import paths  # noqa: F401
 from build_shortcut import build
 import inspect_shortcut
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check_encoding.py — verify every text file is clean UTF-8 with LF endings.
 
-    py scripts/check_encoding.py
+    python tests/check_encoding.py
 
 Guards against a real failure mode: a UTF-8 file read as Windows-1252 (or any
 single-byte codepage) and written back as UTF-8. The result imports fine, lints

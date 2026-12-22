@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for reading signed (AEA1) shortcut files on any operating system.
 
-    python scripts/test_signed_file.py
+    python tests/test_signed_file.py
 
 The compressed samples below were produced by Apple's reference LZFSE library,
 so the decoder is checked against a known answer and not against itself.
@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 
+from paths import SCRIPTS, SKILL
 from build_shortcut import build
 from signed_file import SignedFileError, icloud_link, read_signed, read_signed_plist
 
@@ -237,8 +238,7 @@ class ToolsOpenSignedFiles(unittest.TestCase):
             fh.write(data)
 
     def run_tool(self, script, *args):
-        here = os.path.dirname(os.path.abspath(__file__))
-        return subprocess.run([sys.executable, os.path.join(here, script), *args], stdout=subprocess.PIPE,
+        return subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args], stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
 
     def test_inspect_lists_the_actions_and_the_name_it_installs_as(self):
@@ -290,7 +290,7 @@ class SignedByApple(unittest.TestCase):
     """examples/Open First URL in Clipboard.shortcut: built from the spec beside it and signed on 2026-12-22."""
 
     def setUp(self):
-        self.examples = Path(__file__).resolve().parent.parent / "examples"
+        self.examples = Path(SKILL) / "examples"
         self.signed = (self.examples / "Open First URL in Clipboard.shortcut").read_bytes()
 
     def test_it_holds_the_shortcut_that_was_signed(self):

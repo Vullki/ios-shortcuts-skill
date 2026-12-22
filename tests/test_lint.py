@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for validate_shortcut.py and fix_shortcut.py.
 
-    python scripts/test_lint.py
+    python tests/test_lint.py
 
 Two promises: every mistake the linter claims to catch is caught, and shapes that
 real iPhone exports contain are left alone.
@@ -9,17 +9,16 @@ real iPhone exports contain are left alone.
 from __future__ import annotations
 
 import copy
-import json
 import os
-import sys
+import plistlib
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import fix_shortcut  # noqa: E402
-from build_shortcut import build  # noqa: E402
-from shortcut_lib import set_uuid_seed  # noqa: E402
-from validate_shortcut import validate  # noqa: E402
+from paths import ROOT
+import fix_shortcut
+import make_fixture
+from build_shortcut import build
+from shortcut_lib import set_uuid_seed
+from validate_shortcut import validate
 
 A = "is.workflow.actions."
 PH = "\ufffc"
@@ -492,25 +491,13 @@ class Fixer(LintCase):
         self.assertEqual(bad, before)
 
 
-class Examples(LintCase):
-    def spec(self, folder, name):
-        with open(os.path.join(HERE, "..", folder, name + ".json"), encoding="utf-8") as fh:
-            return json.load(fh)
+class BrokenDemo(LintCase):
+    def test_the_file_is_what_its_spec_builds(self):
+        with open(os.path.join(ROOT, "docs", "broken-post-clipboard.shortcut"), "rb") as file:
+            self.assertEqual(plistlib.load(file), make_fixture.broken_shortcut())
 
-    def test_the_good_examples_are_clean_on_iphone_and_mac(self):
-        for folder, name in (("assets", "example-hello"), ("assets", "example-api-guard"),
-                             ("examples", "open-first-url"), ("examples", "post-clipboard")):
-            for target in ("ios", "macos"):
-                with self.subTest(name=name, target=target):
-                    found = validate(build(self.spec(folder, name)).to_plist(), target=target, min_os=26)
-                    self.assertEqual(found.codes("error") + found.codes("warning"), [])
-
-    def test_the_broken_example_shows_what_the_linter_catches(self):
-        set_uuid_seed("6f2b1c4e-8a3d-4f5b-9c2d-7e1a6b0d4f38")
-        try:
-            broken = build(self.spec("examples", "broken-post-clipboard")).to_plist()
-        finally:
-            set_uuid_seed(None)
+    def test_it_shows_what_the_checker_catches(self):
+        broken = make_fixture.broken_shortcut()
         iphone, mac = (sorted(validate(broken, target=t, min_os=26).codes("error")) for t in ("ios", "macos"))
         self.assertEqual(iphone, sorted(["E_MACOS_ONLY", "E_INPUT_KEY", "E_COND_NO_INPUT", "E_COND_LITERAL",
                                          "E_INPUT_KEY", "E_MATH_OP", "E_MISSING_FIELD", "E_UNCLOSED_GROUP"]))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for signing a shortcut on any computer.
 
-    python scripts/test_sign_shortcut.py
+    python tests/test_sign_shortcut.py
 
 Nothing leaves this machine: a small local server answers the way the hosted
 signing service documents, so the real upload code is what gets tested.
@@ -22,6 +22,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from paths import SCRIPTS
 from apple_actions import ACTIONS
 from qr_code import qr_png
 import sign_shortcut as sign
@@ -184,7 +185,7 @@ class AsksBeforeUploading(SigningCase):
     def test_names_in_any_language_are_shown(self):
         self.source = self.folder / "\u0645\u0631\u062d\u0628\u0627 \U0001f44b.unsigned.shortcut"
         self.write(workflow())
-        script = os.path.join(os.path.dirname(os.path.abspath(sign.__file__)), "sign_shortcut.py")
+        script = os.path.join(SCRIPTS, "sign_shortcut.py")
         done = subprocess.run([sys.executable, script, str(self.source), "--backend", "hosted"], stdout=subprocess.PIPE,
                               env=dict(os.environ, PYTHONIOENCODING="ascii", PYTHONUTF8="0"))
         self.assertEqual(done.returncode, 3)

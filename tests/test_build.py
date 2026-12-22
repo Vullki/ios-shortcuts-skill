@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for build_shortcut.py and the builder in shortcut_lib.py.
 
-    python scripts/test_build.py
+    python tests/test_build.py
 
 The shapes these tests expect are the ones that shortcuts made in the app contain.
 """
@@ -14,12 +14,10 @@ import sys
 import tempfile
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
-from build_shortcut import VERBS, build, safe_filename  # noqa: E402
-from shortcut_lib import A, ShortcutBuilder, SpecError, action_output_ref, load_shortcut  # noqa: E402
-from validate_shortcut import validate  # noqa: E402
+from paths import SCRIPTS
+from build_shortcut import VERBS, build, safe_filename
+from shortcut_lib import A, ShortcutBuilder, SpecError, action_output_ref, load_shortcut
+from validate_shortcut import validate
 
 PH = "\ufffc"
 CLIP = {"do": "getclipboard", "as": "clip"}
@@ -460,7 +458,7 @@ class Command(BuildCase):
         with tempfile.TemporaryDirectory() as folder:
             with open(os.path.join(folder, "spec.json"), "w", encoding="utf-8") as file:
                 json.dump(spec, file)
-            run = subprocess.run([sys.executable, os.path.join(HERE, "build_shortcut.py"), "spec.json", *options], cwd=folder,
+            run = subprocess.run([sys.executable, os.path.join(SCRIPTS, "build_shortcut.py"), "spec.json", *options], cwd=folder,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             files = {name: load_shortcut(os.path.join(folder, name)) for name in os.listdir(folder) if name != "spec.json"}
         return run.returncode, run.stdout.decode("utf-8"), files

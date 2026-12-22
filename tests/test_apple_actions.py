@@ -7,15 +7,14 @@ import subprocess
 import sys
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import apple_actions  # noqa: E402
+from paths import SCRIPTS
+import apple_actions
 
 A = "is.workflow.actions."
 
 
 def find_action(*words):
-    done = subprocess.run([sys.executable, os.path.join(HERE, "find_action.py"), *words],
+    done = subprocess.run([sys.executable, os.path.join(SCRIPTS, "find_action.py"), *words],
                           capture_output=True, encoding="utf-8", timeout=60)
     return done.returncode, done.stdout + done.stderr
 

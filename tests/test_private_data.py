@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Tests for the private-data check that runs before a shortcut leaves the computer.
 
-    python scripts/test_private_data.py
+    python tests/test_private_data.py
 
 All values are made up. Keys are assembled at run time so that secret scanners
 do not mistake this file for a leak.
 """
 import unittest
 
+import paths  # noqa: F401
 from private_data import find_private_data
 
 FAKE_KEY = "sk-" + "a1B2" * 10

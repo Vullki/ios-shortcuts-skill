@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for reading a shortcut from its iCloud link.
 
-    python scripts/test_icloud.py
+    python tests/test_icloud.py
 
 Nothing leaves this machine: a small local server answers the way iCloud answered
 for examples/Open First URL in Clipboard.shortcut on 2026-12-22.
@@ -16,6 +16,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import paths  # noqa: F401
 import icloud
 import inspect_shortcut
 from shortcut_lib import ShortcutFileError, load_shortcut

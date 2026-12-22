@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the QR code of an iCloud link.
 
-    python scripts/test_qr_code.py
+    python tests/test_qr_code.py
 
 The expected squares come from two other libraries that agree (qrcodegen and qrcode, version 4-L, mask 0).
 On 2026-12-22 300 more links gave the same squares as qrcodegen, and OpenCV read their pictures.
@@ -10,6 +10,7 @@ import struct
 import unittest
 import zlib
 
+import paths  # noqa: F401
 from qr_code import qr_png, qr_squares
 
 LINK = "https://www.icloud.com/shortcuts/d0655090194b4d8f83da3698e53b4f1d"
