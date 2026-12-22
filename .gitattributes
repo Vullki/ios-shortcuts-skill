@@ -24,4 +24,4 @@
 
 # The broken demo fixture is a binary plist and must stay byte-exact,
 # or the linter's findings would shift on other platforms.
-examples/*.shortcut -text
+*.shortcut -text

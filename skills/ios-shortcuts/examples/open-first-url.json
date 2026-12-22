@@ -1,0 +1,14 @@
+{
+  "name": "Open First URL in Clipboard",
+  "actions": [
+    { "do": "comment", "text": "Reads the clipboard, finds every link in it, and opens the first one in Safari." },
+    { "do": "getclipboard", "as": "clip" },
+    { "do": "detectlinks", "input": "{clip}", "as": "urls" },
+    { "do": "if", "input": "{urls}", "condition": "has any value" },
+    { "do": "firstitem", "input": "{urls}", "as": "first" },
+    { "do": "openurl", "url": "{first}" },
+    { "do": "else" },
+    { "do": "alert", "title": "No URLs found", "message": "Your clipboard does not seem to contain any links. Copy some text with a link in it, then try again." },
+    { "do": "endif" }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "Post Clipboard",
+  "icon": { "glyph": "clipboard", "color": "green" },
+  "actions": [
+    { "do": "comment", "text": "Copy some text, then run this: it makes the text lower case, takes a leading \"posted:\" away, and sends the rest as a message." },
+    { "do": "text", "text": "", "importQuestion": "Which phone number should get it? Country code first, such as +15555550100", "as": "number" },
+    { "do": "getclipboard", "as": "clip" },
+    { "do": "changecase", "input": "{clip}", "case": "lowercase", "as": "lower" },
+    { "do": "replace", "input": "{lower}", "find": "^posted\\s*:?\\s*", "replace": "", "regex": true, "as": "body" },
+    { "do": "if", "input": "{body}", "condition": "has any value" },
+    { "do": "sendmessage", "recipients": "{number}", "content": "{body}" },
+    { "do": "show", "text": "Sent: {body}" },
+    { "do": "else" },
+    { "do": "alert", "title": "Nothing to send", "message": "Your clipboard is empty. Copy some text, then run this again." },
+    { "do": "endif" }
+  ]
+}

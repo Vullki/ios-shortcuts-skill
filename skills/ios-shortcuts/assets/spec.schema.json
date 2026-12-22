@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "iOS Shortcuts spec",
+  "description": "What scripts/build_shortcut.py reads. SKILL.md explains every action; this file is for editors that complete and check JSON.",
+  "type": "object",
+  "required": ["name", "actions"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "name": { "type": "string", "minLength": 1, "description": "The name of the shortcut. It becomes the name of the file, and so the name on the iPhone." },
+    "icon": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "glyph": { "type": ["string", "integer"], "description": "The picture, by its name in assets/icons.json, such as \"car\", or its number." },
+        "color": { "type": ["string", "integer"], "description": "red, orange, yellow, gold, green, teal, cyan, blue, navy, purple, lavender, pink, gray, sage, tan, or a number." },
+        "WFWorkflowIconGlyphNumber": { "type": "integer" },
+        "WFWorkflowIconStartColor": { "type": "integer" }
+      }
+    },
+    "types": { "type": "array", "items": { "type": "string" }, "description": "Where the shortcut appears, such as \"ActionExtension\" for the Share Sheet." },
+    "inputClasses": { "type": "array", "items": { "type": "string" }, "description": "What the Share Sheet may hand over, such as \"WFURLContentItem\"." },
+    "outputClasses": { "type": "array", "items": { "type": "string" } },
+    "clientVersion": { "type": "string", "description": "The version of the Shortcuts app to write into the file." },
+    "minimumClientVersion": { "type": "integer", "description": "The oldest version of the Shortcuts app that may run it." },
+    "hasOutputFallback": { "type": "boolean" },
+    "hasInputVariables": { "type": "boolean" },
+    "actions": {
+      "type": "array",
+      "description": "The actions, in order. {name} in any value stands for the action with \"as\": \"name\", {input} for what the shortcut was started with, {now} for the current date and time.",
+      "items": {
+        "type": "object",
+        "required": ["do"],
+        "additionalProperties": false,
+        "properties": {
+          "do": {
+            "type": "string",
+            "enum": [
+              "text", "ask", "show", "alert", "notify", "quicklook", "getclipboard", "setclipboard", "setvar", "getvar",
+              "url", "openurl", "download", "getdict", "detectlinks", "firstitem", "lastitem", "changecase", "replace",
+              "calculate", "sendmessage", "wait", "if", "else", "endif", "menu", "case", "endmenu", "repeat", "repeateach", "endrepeat",
+              "comment", "raw", "endblock"
+            ]
+          },
+          "as": { "type": "string", "description": "The name for what this action gives back. Later values use it as {name}." },
+          "text": { "type": "string", "description": "text, show, comment: the text." },
+          "importQuestion": { "type": "string", "description": "text: the question the iPhone asks while installing. The answer replaces the text." },
+          "prompt": { "type": "string", "description": "ask, menu: the question." },
+          "inputType": { "enum": ["Text", "Number", "URL", "Date", "Time", "Date and Time"], "description": "ask: what kind of answer." },
+          "default": { "type": ["string", "number"], "description": "ask: the answer that is already filled in." },
+          "multiline": { "type": "boolean", "description": "ask: allow several lines." },
+          "title": { "type": "string", "description": "alert, notify: the title. case: the menu item, exactly as in items." },
+          "message": { "type": "string", "description": "alert: the text." },
+          "cancel": { "type": "boolean", "description": "alert: add a button that stops the shortcut." },
+          "body": { "type": "string", "description": "notify: the text. download: the variable that holds the file to send." },
+          "sound": { "type": "boolean", "description": "notify: play a sound (default true)." },
+          "input": { "description": "What the action works with, usually \"{name}\"." },
+          "name": { "type": "string", "description": "setvar, getvar: the name of the variable." },
+          "url": { "type": "string", "description": "url, openurl, download: the address." },
+          "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "download: GET, or POST when there is a body." },
+          "headers": { "type": "object", "description": "download: the headers." },
+          "json": { "type": "object", "description": "download: a JSON body." },
+          "form": { "type": "object", "description": "download: a form as the body." },
+          "extra": { "type": "object", "description": "download: more fields, by their name in the file." },
+          "key": { "type": "string", "description": "getdict: the key, or a path such as user.name or items.1.title." },
+          "case": {
+            "enum": ["lowercase", "UPPERCASE", "Capitalize Every Word", "Capitalize with Title Case", "Capitalize with sentence case", "cApItAlIzE wItH aLtErNaTiNg cAsE"],
+            "description": "changecase: the new case."
+          },
+          "find": { "type": "string", "description": "replace: what to look for." },
+          "replace": { "type": "string", "description": "replace: what to put there. Without it, the found text is removed." },
+          "caseSensitive": { "type": "boolean", "description": "replace: tell capital and small letters apart (default false)." },
+          "regex": { "type": "boolean", "description": "replace: find is a regular expression (default false)." },
+          "operation": { "enum": ["+", "-", "*", "/", "×", "÷"], "description": "calculate: the sign." },
+          "operand": { "type": ["number", "string"], "description": "calculate: the second number, or \"{name}\"." },
+          "recipients": { "type": ["string", "array"], "items": { "type": "string" }, "description": "sendmessage: phone numbers with country code, or \"{name}\"." },
+          "content": { "type": "string", "description": "sendmessage: the message." },
+          "app": { "enum": ["WhatsApp"], "description": "sendmessage: send with WhatsApp instead of Messages." },
+          "showWhenRun": { "type": "boolean", "description": "sendmessage: show the message before it is sent (default false)." },
+          "seconds": { "type": ["number", "string"], "description": "wait: how long (default 1)." },
+          "condition": {
+            "description": "if: the test (default \"has any value\"). The number the app uses for it works too.",
+            "anyOf": [
+              {
+                "enum": [
+                  "is", "is not", "contains", "does not contain", "begins with", "ends with", "has any value", "does not have any value",
+                  "is less than", "is less than or equal to", "is greater than", "is greater than or equal to", "is between", "is today"
+                ]
+              },
+              { "type": "integer" }
+            ]
+          },
+          "compare": { "description": "if: what to compare with: a text, a number, \"{name}\", or two numbers for \"is between\"." },
+          "items": { "type": "array", "items": { "type": "string" }, "description": "menu: the choices, one case for each." },
+          "count": { "type": ["integer", "string"], "description": "repeat: how often (default 1)." },
+          "identifier": { "type": "string", "description": "raw: the identifier, from find_action.py." },
+          "parameters": { "type": "object", "description": "raw: the fields, from find_action.py." },
+          "group": { "type": "string", "description": "Blocks close in order by themselves. A name here ties the parts of one block together by hand." }
+        }
+      }
+    }
+  }
+}

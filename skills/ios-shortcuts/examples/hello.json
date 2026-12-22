@@ -1,0 +1,9 @@
+{
+  "name": "Hello You",
+  "icon": { "glyph": "smileyFace", "color": "yellow" },
+  "actions": [
+    { "do": "ask", "prompt": "What's your name?", "as": "name" },
+    { "do": "notify", "title": "Hello, {name}!", "body": "Your first shortcut works." },
+    { "do": "show", "text": "Nice to meet you, {name} 👋" }
+  ]
+}

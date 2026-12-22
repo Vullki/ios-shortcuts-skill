@@ -1,0 +1,8 @@
+interface:
+  display_name: "iOS Shortcuts"
+  short_description: "Make, repair and sign Apple Shortcuts. No Mac needed."
+  default_prompt: "Use $ios-shortcuts to make a shortcut that asks how many minutes I need and texts my wife that I'm on my way."
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.svg"
+policy:
+  allow_implicit_invocation: true

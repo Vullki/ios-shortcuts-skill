@@ -2,12 +2,54 @@
 
 All notable changes to this project are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
-## [Unreleased] — 2026-11-26
+## [2.0.0] — 2026-12-22
+
+**You don't need a Mac.** Version 1 told agents that only a Mac can sign a shortcut. That was wrong. People without a
+Mac were left with a file that no iPhone opens. Version 2 is rebuilt around the whole way, on any computer: from what
+you say to a shortcut on your iPhone.
+
+### Added
+
+- **Signing on Windows and Linux**, contributed by [Shortcuty](https://github.com/Shortcuty) in
+  [#2](https://github.com/Vullki/ios-shortcuts-skill/pull/2). Nobody needs to own a Mac to get a signed shortcut
+  anymore. The skill shows what would be uploaded, points out private data, and asks for every single shortcut. A
+  file signed by the service is compared with the original before you get it. `--server` takes a signing server of your own.
+- **A link and a QR code for every signed shortcut.** Tap the link on the iPhone, or point its camera at the code.
+- **Signed files and iCloud links open on every computer**, to explain, check or change them. `inspect_shortcut.py
+  --extract` writes a copy that can be edited.
+- **387 actions of the Shortcuts app** with their fields and choices, and `find_action.py` to look them up.
+- **Questions while installing** (`importQuestion`), so that phone numbers, addresses and keys stay on the iPhone.
+- **More that a spec can say**: conditions in words, `headers`, `json` and `form` for web requests, WhatsApp messages,
+  the conditions of Find actions, the current time as `{now}`, and icons by name.
+- **A self-test for your iPhone**: 37 checks of almost every command, with a report at the end.
+- **New examples**: save a link from the Share Sheet, write a WhatsApp message, look something up on Wikipedia, send a
+  note to your own web service.
+- **A way to tell us**: [feedback without an account](https://vullki.com/feedback/?tool=ios-shortcuts-skill&v=2.0.0).
 
 ### Changed
 
-- **Organization renamed to Vullki.** The GitHub organization moved from DVRK-ORG to Vullki: `LICENSE`, `README.md` (badges, links, "Built by") and `SKILL.md` now say Vullki. Old `DVRK-ORG` links still redirect.
-- **CI:** the Python 3.9 job runs on `ubuntu-24.04`, because `ubuntu-latest` no longer ships Python 3.9.
+- **The checker was tuned on 861 real shortcuts.** Version 1 reported errors in 366 of them. Now it is 35, and those
+  are real: actions that only a Mac has, and results that no longer exist.
+- **The builder writes every field the way the app does.** Version 1 wrote some in a shape that the iPhone drops, such as
+  waiting times, and the default answers of number, link and date questions. An If can now compare values from the web
+  and from dictionaries. It also closes blocks by itself, and says in
+  one sentence what to change in a spec.
+- **The guides are new**: signing, every way onto the iPhone, automations, permissions, what to do when an agent has no
+  internet, and a table of symptoms and causes.
+- **The skill now lives in `skills/ios-shortcuts/`**, where `gh skill install` and other installers find it. The tests
+  are no longer part of what gets installed.
+- Python 3.9 is tested on `ubuntu-24.04`, because `ubuntu-latest` no longer has it.
+- The GitHub organization is now called Vullki. Old `DVRK-ORG` links still lead here.
+
+### Coming from version 1
+
+- **Did you clone version 1 into your skills folder?** Delete that folder and [install again](README.md#install). After
+  a `git pull` alone, your agent no longer finds the skill, because it moved into a subfolder.
+- Your specs still build. `condition` still takes numbers, and `endblock` still works, but `endrepeat` reads better.
+- `build_shortcut.py` now names its file `<name>.unsigned.shortcut`, so that nobody mistakes it for the signed one.
+- Some codes of the checker are new, gone, or milder. `E_ICON_KEYS`, `E_DUPLICATE_UUID` and `E_PLACEHOLDER_UUID` start
+  with `W_` now, and `E_TOKEN_REF` is now `W_OUTPUT_NAME`.
+  [All codes](skills/ios-shortcuts/references/lint-rules.md).
 
 ## [1.0.2] — 2026-10-30
 

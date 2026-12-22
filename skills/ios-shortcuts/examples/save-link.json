@@ -1,0 +1,17 @@
+{
+  "name": "Save Link",
+  "icon": { "glyph": "bookmark", "color": "orange" },
+  "types": ["ActionExtension"],
+  "inputClasses": ["WFURLContentItem", "WFSafariWebPageContentItem"],
+  "actions": [
+    { "do": "comment", "text": "Share a page with this shortcut, or copy a link and run it. The link is added to links.txt in the Shortcuts folder of iCloud Drive." },
+    { "do": "if", "input": "{input}", "condition": "has any value" },
+    { "do": "setvar", "name": "Link", "input": "{input}" },
+    { "do": "else" },
+    { "do": "getclipboard", "as": "Copied" },
+    { "do": "setvar", "name": "Link", "input": "{Copied}" },
+    { "do": "endif" },
+    { "do": "raw", "identifier": "is.workflow.actions.file.append", "parameters": { "WFInput": "{Link}", "WFFilePath": "links.txt" } },
+    { "do": "notify", "title": "Saved", "body": "{Link}" }
+  ]
+}

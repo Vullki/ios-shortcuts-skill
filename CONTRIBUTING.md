@@ -1,42 +1,39 @@
 # Contributing
 
-Thanks for helping make shortcut tooling less painful. This project is small on purpose: keep it simple, dependency-free, and honest.
+Thank you for helping people make shortcuts. Ideas, bug reports and pull requests are all welcome.
 
-## Ground rules
+## Tell us about a problem
 
-- **Python standard library only.** No new third-party dependencies in `scripts/`. If a change needs one, open an issue first.
-- **Never hand-edit a binary plist.** Change the spec or the builder, rebuild, re-lint, re-inspect.
-- **Every lint rule ships with a test.** Add the failing fixture case to `scripts/test_lint.py` in the same change; `py scripts/test_lint.py` must pass 30+ checks.
-- **The fixer stays conservative.** It may only apply repairs that are provably behaviour-preserving. Anything needing a design decision belongs in the linter's message, not in a guess.
-- **Honesty about signing.** Never document or imply a path to an iOS-importable file that skips macOS signing.
+Use the [feedback form](https://vullki.com/feedback/?tool=ios-shortcuts-skill&v=2.0.0) (no account needed) or
+[open an issue](https://github.com/Vullki/ios-shortcuts-skill/issues). The most helpful report has:
 
-## Workflow
+- what you asked for, and which agent you used,
+- the command and its full output, or the exact message on the iPhone with the iOS version,
+- the spec or the shortcut, without phone numbers, addresses or keys.
 
-1. Fork and branch from `main`.
-2. Make the change (spec builder, linter, references, or docs).
-3. Run the full check suite:
+## Change something
 
-   ```bash
-   py scripts/test_lint.py
-   py scripts/check_encoding.py
-   py scripts/build_shortcut.py assets/example-hello.json -o "output/Hello You.shortcut"
-   py scripts/build_shortcut.py examples/post-clipboard.json -o "output/Post Clipboard.shortcut"
-   py scripts/validate_shortcut.py "output/Post Clipboard.shortcut" --target ios --min-os 26
-   ```
+```bash
+git clone https://github.com/Vullki/ios-shortcuts-skill
+cd ios-shortcuts-skill
+python -m unittest discover -s tests
+```
 
-   **Edit files as UTF-8.** `check_encoding.py` fails the build if a text file
-   is double-encoded — for example when a UTF-8 file is read as Windows-1252
-   and written back, which turns `—` into `â€"` and renders as mojibake on
-   GitHub. It looks fine in a diff and in every test; only the rendered page
-   shows the damage. Write files with a UTF-8-aware editor, and keep LF endings.
+`skills/ios-shortcuts/` is what people install. Everything else, such as the tests, is only here.
 
-4. If you touched the broken-fixture spec, regenerate it: `py scripts/make_fixture.py`.
-5. Open a PR describing the bug or rule, the failing case it catches, and the before/after lint output.
+- **Python's standard library is enough.** The skill has to run on a computer where nothing can be installed, with every
+  Python from 3.9 on.
+- **Write the test first** and see it fail. It shows that the test can find the mistake.
+- **What the guides say has to be true on an iPhone.** Test it on a device, or name the source. That only a Mac can sign
+  stood in version 1 because nobody had checked it.
+- **The checker follows real shortcuts.** When it complains about a shortcut that works, the checker is wrong. A new
+  code also needs its line in
+  [lint-rules.md](skills/ios-shortcuts/references/lint-rules.md).
+- **The repair script only makes repairs with one right answer.** Everything else belongs in a message.
+- **`SKILL.md` stays short**, because an agent reads all of it every time. Details go into `references/`.
 
-## Reporting bugs
+The tests also read the guides: every link, script, option and example in them has to work, and the outputs in the
+[walkthrough](docs/demo-walkthrough.md) have to be what the scripts print. When you change
+`docs/broken-post-clipboard.json`, run `python tests/make_fixture.py` to build its file again.
 
-Include: your OS, the exact command, the lint output (add `--json` when you can), and — if a shortcut misbehaves on device — the action index where it stops (as numbered by `scripts/inspect_shortcut.py`).
-
-## Code style
-
-Match the surrounding code: small functions, coded findings, comments that explain *why* (usually an Apple behaviour), not *what*.
+Then open a pull request that says what was wrong and how you checked that it is right now.

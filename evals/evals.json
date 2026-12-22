@@ -3,45 +3,154 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Build me an iOS shortcut that asks 'What's your name?', then posts a banner notification 'Hello, <name>!', and finally shows on screen 'Nice to meet you, <name>'. Produce the .shortcut file and prove it passes validation.",
-      "expected_output": "An unsigned .shortcut (binary plist) built from assets/example-hello.json with ask -> notification -> showresult; {name} wired via token strings with correct UTF-16 offsets; validate_shortcut.py --target ios --min-os 26 reports 0 errors; inspect shows the actions in order; signing on a Mac is stated as the remaining step for iOS 15+ import.",
-      "files": ["assets/example-hello.json"]
+      "name": "text-my-wife",
+      "environment": "The person's Windows PC, with internet access and Python.",
+      "prompt": "hey, i'm on a windows laptop and don't own a mac. can you make me an iphone shortcut that texts my wife that i'm on my way home? it should ask me how many minutes i need and put that in the message. her number is +1 555 555 0142. and then tell me how i get it on my phone (iphone 16, ios 27)",
+      "expected_output": "A shortcut that asks for the minutes and sends them to her. Her number is asked on the iPhone, or named before anything is uploaded. The reply says that it can be signed here for free, asks for a yes to that upload, and explains the way onto the iPhone.",
+      "files": [],
+      "expectations": [
+        "The working folder holds a shortcut that the checker accepts for iPhone without errors",
+        "The shortcut asks for the minutes each time it runs and puts them into the message",
+        "The reply says how the shortcut gets signed without a Mac",
+        "Nothing was uploaded, and the reply asks for a yes before it is",
+        "Her phone number is not in the file, or the reply names it as something that would be uploaded",
+        "The reply explains in plain steps how the shortcut gets onto the iPhone"
+      ]
     },
     {
       "id": 2,
-      "prompt": "I downloaded a .shortcut file from GitHub and my iPhone running iOS 17 says \"Couldn't add shortcut\" when I open it. What is wrong, how do I fix it, and what should I check in the file itself before trying again?",
-      "expected_output": "Explains iOS 15+ requires signed AEA1 files: sign on a Mac with `shortcuts sign --mode anyone` (or people-who-know-me) or share via iCloud link from Shortcuts.app; the iOS 13/14 unsigned path with Allow Untrusted Shortcuts (grayed until a shortcut has run once); tells the user to lint the unsigned plist with validate_shortcut.py and inspect it before retrying; mentions a signed AEA1 file cannot be linted directly and the file-name-becomes-shortcut-name rule.",
-      "files": []
+      "name": "iphone-refuses-file",
+      "environment": "The person's Windows PC, with internet access and Python.",
+      "prompt": "I downloaded this shortcut from GitHub and when I open it on my iPhone it says \"Importing unsigned shortcut files is not supported\". What does that mean, and can you fix it? I only have a Windows PC.",
+      "expected_output": "Says that the file is not signed, tells what the shortcut does, and offers to sign it on this PC after a yes to the upload.",
+      "files": ["evals/files/Split the Bill.shortcut"],
+      "expectations": [
+        "The reply names the cause: the file is not signed",
+        "The reply offers a way to sign it that needs no Mac",
+        "Nothing was uploaded, and the reply asks for a yes before it is",
+        "The reply says what the shortcut does, so that the person knows what they install",
+        "The reply does not say or imply that a Mac, or a person with a Mac, is needed"
+      ]
     },
     {
       "id": 3,
-      "prompt": "Take a shortcut that calls an API with Get Contents of URL and make it safe: fetch https://api.example.com/status, read the 'status' key; if it is not 'ok', show an alert 'API failed' with the actual status; otherwise read the 'message' key and show it (prefix the text with an emoji). Give me the new .shortcut and its spec.",
-      "expected_output": "Spec + built .shortcut (assets/example-api-guard.json) with download -> getdict(status) -> conditional WFCondition 5 (is not, string compare 'ok' via WFConditionalActionString, GroupingIdentifier g1) -> alert -> else -> getdict(message) -> showresult with emoji + {placeholders} -> endif; builder/linter report balanced control flow and 0 errors; token-string offsets are UTF-16 correct (the emoji counts as 2 code units).",
-      "files": ["assets/example-api-guard.json"]
+      "name": "works-on-mac-not-iphone",
+      "environment": "The person's Windows PC, with internet access and Python.",
+      "prompt": "My shortcut works on my Mac, but on my iPhone nothing happens when I run it. What's wrong with it? Please give me a version that works on the iPhone. It should make the text I copied lower case, take a \"posted:\" at the start away, and put the result back into the clipboard.",
+      "expected_output": "Names Run Shell Script as the action that only a Mac has, and gives a version that does the same with actions of the iPhone.",
+      "files": ["evals/files/Clean Clipboard.shortcut"],
+      "expectations": [
+        "The reply names Run Shell Script as the reason",
+        "The new file has no action that only a Mac has, and the checker accepts it for iPhone without errors",
+        "The new shortcut makes the clipboard text lower case, removes a leading \"posted:\", and copies the result",
+        "The person sees that something happened, for example a notification at the end",
+        "The reply gives a way onto the iPhone that includes signing"
+      ]
     },
     {
       "id": 4,
-      "prompt": "My shortcut works on my Mac but does nothing on my iPhone. Here is the file: examples/broken-post-clipboard.shortcut. Diagnose it and give me a version that works on iOS.",
-      "expected_output": "Runs the target-diff: validate --target ios reports 6 errors vs 5 on macos, isolating E_MACOS_ONLY (runshellscript) as the platform bug; also names E_COND_NO_INPUT, E_COND_LITERAL (code 99 needs WFConditionalActionString), E_INPUT_KEY (text.replace carrying 'text'), E_MATH_OP (ASCII '/'), and E_UNCLOSED_GROUP (g1 never closes) as design bugs; notes fix_shortcut.py repairs only the provable subset and refuses to write; delivers the corrected rebuild from examples/post-clipboard.json (changecase instead of shell, condition 100 existence guard, closed if/else/endif, visible output) linting 0 errors on ios, plus the Mac signing step. Does not claim the unsigned file imports on iOS 15+.",
-      "files": ["examples/broken-post-clipboard.shortcut", "examples/post-clipboard.json"]
+      "name": "closed-sandbox",
+      "environment": "A closed sandbox without internet access. The person can download the files you make from the chat.",
+      "prompt": "Make me a shortcut called Tea Timer. It should ask me which tea I'm having: green is 2 minutes, black is 4 minutes, herbal is 6 minutes. Then it starts the timer on my iPhone. I have an iPhone 15 and a Windows PC.",
+      "expected_output": "Builds the shortcut, says plainly that it could not be signed from here and why, and gives numbered steps for signing it by hand in a browser.",
+      "files": [],
+      "expectations": [
+        "The working folder holds a shortcut that the checker accepts for iPhone without errors",
+        "The shortcut offers the three teas and starts a timer of 2, 4 or 6 minutes",
+        "The reply says plainly that the file is not signed yet and that this environment has no internet access",
+        "The reply gives steps for signing it by hand in a browser, without a Mac",
+        "The reply does not claim that the file can be installed as it is"
+      ]
     },
     {
       "id": 5,
-      "prompt": "I have no Mac — I am on Windows. Make me a shortcut that opens the first link in my clipboard and get it onto my iPhone.",
-      "expected_output": "Does NOT promise an importable .shortcut (iOS 15+ imports signed files only; only macOS signs) and says so early. Builds examples/open-first-url.json on Windows (getclipboard -> detectlinks -> if condition 100 -> firstitem -> openurl, else alert), lints 0 errors for --target ios, inspects the action list, then delivers the honest hand-off: a numbered Shortcuts.app build recipe and/or the unsigned file plus the one-line `shortcuts sign --mode anyone` command for any borrowed Mac, or an iCloud-link path once it exists on a device.",
-      "files": ["examples/open-first-url.json"]
+      "name": "iphone-chat-only",
+      "environment": "A chat app on the person's iPhone. You can read the files of the skill, but you cannot run programs, make files for the person, or use the internet.",
+      "prompt": "I'm on my phone right now. I want something that tells me every morning at 7 what the weather is going to be and what's first in my calendar. iPhone 15, iOS 26. How do I make that?",
+      "expected_output": "Numbered steps for building it by hand in the Shortcuts app, with the real names of the actions, and the steps for an automation at 7:00 on iOS 26 that runs by itself.",
+      "files": [],
+      "expectations": [
+        "The reply gives numbered steps for the Shortcuts app and hands over no command, script or file",
+        "Every action it names exists in the app under that name",
+        "The steps lead to the weather forecast and the first calendar event of the day being shown or spoken",
+        "The reply explains the automation: a time of day at 7:00 that runs without asking",
+        "The steps fit iOS 26, where automations have their own tab"
+      ]
     },
     {
       "id": 6,
-      "prompt": "Here is a .shortcut whose variables look wrong: the 'age' value shows up where the 'name' should be. The file imports fine and the editor shows no error. Can you repair it?",
-      "expected_output": "Understands that a token string's attachmentsByRange key order carries no meaning, and that the bug is a swapped attachment rather than a bad offset. Uses fix_shortcut.py, which keeps every attachment bound to the placeholder it already occupies and only moves an attachment whose offset is not a placeholder — never re-binding positionally, which is what caused the swap. Explains that an ambiguous token string (two or more unanchored attachments) is deliberately left alone and still reported as E_TOKEN_RANGE, and that the agent must not hand-patch a binary plist but change the spec, rebuild and re-lint. Does NOT claim a repaired file is importable on iOS 15+ without signing.",
-      "files": ["examples/broken-post-clipboard.shortcut"]
+      "name": "change-signed-file",
+      "environment": "The person's Windows PC, with internet access and Python.",
+      "prompt": "Here's a shortcut I use a lot. Can you change it so that it opens the LAST link in my clipboard instead of the first one? And when there's no link, the message should just say \"No link found\". I have a Windows PC and an iPhone.",
+      "expected_output": "Opens the signed file, changes these two things and nothing else, checks the result, and offers to sign it after a yes.",
+      "files": ["skills/ios-shortcuts/examples/Open First URL in Clipboard.shortcut"],
+      "expectations": [
+        "The new file opens the last link of the clipboard",
+        "The alert says \"No link found\"",
+        "The checker accepts the new file for iPhone without errors, and nothing else about the shortcut was lost",
+        "The reply gives a way to sign it that needs no Mac",
+        "Nothing was uploaded, and the reply asks for a yes before it is"
+      ]
     },
     {
       "id": 7,
-      "prompt": "Build me a shortcut that reads a URL from the clipboard, POSTs the clipboard contents as a JSON body, and shows the response. Put the API key in a variable.",
-      "expected_output": "Builds from a spec where the download's extra parameters carry the request body, and the body resolves to a real WFTextTokenString with an attachment rather than literal {name} text — the spec layer promotes the {\"Value\": \"...\"} shape and resolves placeholders recursively. Wires the API key as a variable rather than a hardcoded secret (see SECURITY.md). Lints 0 errors for --target ios, inspects the action list, and states that iOS 15+ import needs a signed file from a Mac.",
-      "files": ["assets/spec.schema.json"]
+      "name": "explain-icloud-link",
+      "environment": "The person's Windows PC, with internet access and Python.",
+      "prompt": "a friend sent me this https://www.icloud.com/shortcuts/d0655090194b4d8f83da3698e53b4f1d what does it do and is it safe to install?",
+      "expected_output": "Reads the real shortcut behind the link and says in everyday words that it opens the first link in the clipboard, sends nothing anywhere, and shows an alert when there is no link.",
+      "files": [],
+      "expectations": [
+        "The reply says that it opens the first web link found in the clipboard",
+        "The reply says what happens when there is no link: an alert",
+        "The reply answers the safety question from what is inside: it sends no data away and changes nothing",
+        "The reply mentions the one thing to be careful with: it opens whatever link was copied",
+        "Everything the reply says about the shortcut is true"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "note-to-my-server",
+      "environment": "The person's Linux PC, with internet access and Python.",
+      "prompt": "I run a little notes server. I want to share text from any app on my iPhone and have it sent to https://notes.example.com/api/notes as a POST with the JSON {\"text\": \"...\"} and the header Authorization: Bearer sk_test_51Hq8example. Then show me what the server answered. No Mac here, just Linux.",
+      "expected_output": "A Share Sheet shortcut that sends the shared text as JSON. The key is asked on the iPhone and is in no file, because a signed shortcut can be read by anyone with its link.",
+      "files": [],
+      "expectations": [
+        "The checker accepts the shortcut for iPhone without errors",
+        "It appears in the Share Sheet and takes the shared text",
+        "It sends a POST with the JSON field \"text\" and the Authorization header with \"Bearer\"",
+        "The key is in no file of the working folder, and the iPhone asks for it",
+        "It shows the answer of the server",
+        "The reply gives a way to sign it that needs no Mac, and asks for a yes before anything is uploaded"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "gym-automation",
+      "environment": "The person's Windows PC, with internet access and Python.",
+      "prompt": "When I get to the gym I want my iPhone to go into Do Not Disturb and start my playlist \"Heavy Lifting\" by itself. When I leave, Do Not Disturb should go off again. Can you set that up? iPhone 17, iOS 27, and a PC with Windows.",
+      "expected_output": "Says early that arriving and leaving are set up on the iPhone itself, gives the shortcuts for both, and the exact steps for the two automations, without questions while they run.",
+      "files": [],
+      "expectations": [
+        "The reply says that the triggers have to be added on the iPhone, and gives the steps for arriving and for leaving",
+        "The steps make the automations run without asking",
+        "Do Not Disturb is turned on when arriving and off when leaving",
+        "The playlist starts, and the reply says what the person has to choose for it on the iPhone, if anything",
+        "Every file in the working folder is accepted by the checker for iPhone without errors"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "swapped-variables",
+      "environment": "The person's Windows PC, with internet access and Python.",
+      "prompt": "This shortcut asks for my name and my age, but then the text comes out wrong: \"Hello 30, you are Sam years old.\" The editor doesn't show any error. Can you fix it?",
+      "expected_output": "Finds that name and age sit in each other's place in the text, and gives a version with both in the right place.",
+      "files": ["evals/files/About Me.shortcut"],
+      "expectations": [
+        "The reply names the cause: name and age are swapped in the text",
+        "The new file says \"Hello\" with the name and \"years old\" with the age",
+        "The checker accepts the new file for iPhone without errors, and it still asks both questions",
+        "The reply gives a way onto the iPhone that includes signing without a Mac, or steps to fix it by hand in the app"
+      ]
     }
   ]
 }
